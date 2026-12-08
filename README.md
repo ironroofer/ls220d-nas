@@ -649,6 +649,7 @@ issues #2-#24. Fixes:
 | #9, #10, #17 | Mandatory spare-disk U-Boot test as step one; `mke2fs -b 4096 -I 128`; serial-number checks before `sgdisk --zap-all` |
 | #22, #23 | Fan reads SMART 194 then 190, ignores non-fatal `smartctl` exit bits, forces state 2 for an awake disk with no reading; failed md member `sdX4[n](F)` lights its bay LED |
 | #24 | Upstream pinned to 9ce7481 (`scripts/check-upstream-pin.sh`, plus SHA256 of `functions.sh` and `armhf_shim`) |
+| (IT, own diff review) | `STATE=staging` recorded after the new root verifies and before the boot-file swap. Without it, a cut or rename failure between the two boot partitions after a committed generation left `STATE=committed`, and `--rollback` refused although `.prev` was valid. `--rollback` now skips a boot partition whose live initrd already points at the previous root |
 | (IT) | `/etc/e2fsck.conf` `broken_system_clock = true`: no RTC, so before NTP every superblock time is "in the future" and `nas-update`'s `fsck -n` would refuse a good image |
 
 ### QEMU update test (`test/qemu/update_test.py`)
@@ -656,7 +657,17 @@ issues #2-#24. Fixes:
 Two virtio-scsi disks show up as `sda`/`sdb`, partitioned like the real
 install (smaller). Every boot loads `initrd.buffalo` **from sda1 of the disk
 image**, as U-Boot would. Power cuts are QEMU being killed mid-operation.
-Output of the last run: `test/qemu/results/update-test.txt`.
+Output of the last run (29/29 passed): `test/qemu/results/update-test.txt`.
+
+Cases: mismatched initrd/rootfs refused before any write; power cut during
+the root write (old root boots, new partition has no UUID); rerun completes
+with the clock at 1970; second update while pending refused; `--commit`
+before booting the new image refused; rollback before commit; power cut
+during `--commit` (initrd fails over to the other disk); `--rollback` after
+commit refused; power cut between the two boot partitions after a committed
+generation, then `--rollback`; a same-UUID copy without `/sbin/init`
+skipped; no usable root gives the rescue shell, not a panic; `nas-update`
+with one disk refused, nothing written to `/dev`.
 
 ### QEMU userspace test (`test/qemu/run_test.py`)
 

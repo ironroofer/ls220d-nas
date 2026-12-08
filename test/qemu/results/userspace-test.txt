@@ -1,9 +1,9 @@
 mdadm --create /dev/md1 --run --level=1 --raid-devices=2 --metadata=1.2 /dev/v
 db /dev/vdc 2>&1 | tail -2; echo "__E""1__"
-[   30.213555] md/raid1:md1: not clean -- starting background reconstruction
-[   30.213886] md/raid1:md1: active with 2 out of 2 mirrors
-[   30.214508] md1: detected capacity change from 0 to 522240
-[   30.216967] md: resync of RAID array md1
+[   28.433925] md/raid1:md1: not clean -- starting background reconstruction
+[   28.434210] md/raid1:md1: active with 2 out of 2 mirrors
+[   28.434794] md1: detected capacity change from 0 to 522240
+[   28.436408] md: resync of RAID array md1
 mdadm: array /dev/md1 started.
 
 # mkfs.ext4 -q -L BRDATA /dev/md1 && echo MKFS_OK; echo "__E""2__"
@@ -38,21 +38,21 @@ tmpfs on /var type tmpfs (rw,nosuid,nodev,relatime,size=32768k,mode=755)
 ### ps -o pid,rss,args
 # ps -o pid,rss,args; echo "__E""7__"
 PID   RSS  COMMAND
-    1 1644 init
+    1 1688 init
     2    0 [kthreadd]
     3    0 [pool_workqueue_]
     4    0 [kworker/R-slub_]
-    5    0 [kworker/0:0-eve]
+    5    0 [kworker/0:0-pm]
     6    0 [kworker/0:0H-kb]
     7    0 [kworker/0:1-dev]
-    8    0 [kworker/u4:0-ev]
+    8    0 [kworker/u4:0-ip]
     9    0 [kworker/R-mm_pe]
    10    0 [rcu_tasks_trace]
    11    0 [ksoftirqd/0]
    12    0 [kdevtmpfs]
    13    0 [kworker/R-inet_]
    14    0 [oom_reaper]
-   15    0 [kworker/u4:1-ex]
+   15    0 [kworker/u4:1-ev]
    16    0 [kworker/R-write]
    17    0 [kcompactd0]
    18    0 [kworker/R-kbloc]
@@ -73,41 +73,41 @@ PID   RSS  COMMAND
    34    0 [kworker/0:2]
    35    0 [jbd2/vda-8]
    36    0 [kworker/R-ext4-]
-   61    0 [md1_raid1]
-   70    0 [kworker/0:1H]
+   37    0 [kworker/0:1H-kb]
+   62    0 [md1_raid1]
    72    0 [jbd2/md1-8]
    73    0 [kworker/R-ext4-]
-  116 1968 ntpd -n -N -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org
-  147  832 udhcpc -t1 -A3 -b -R -O search -O staticroutes -p /var/run/udhcpc.et
-  153 2008 avahi-daemon: running [ls220d.local]
-  156 1996 sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
-  161 1420 mdadm --monitor --scan --daemonise --program /usr/libexec/nas-alert 
+  116 1964 ntpd -n -N -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org
+  147  796 udhcpc -t1 -A3 -b -R -O search -O staticroutes -p /var/run/udhcpc.et
+  153 1964 avahi-daemon: running [ls220d.local]
+  156 1960 sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
+  161 1356 mdadm --monitor --scan --daemonise --program /usr/libexec/nas-alert 
   165 1836 {nas-housekeepin} /bin/sh /usr/sbin/nas-housekeeping
-  170 1688 httpd -f -p 10.0.2.15:8080 -h /usr/share/nas/www
+  171 1732 httpd -f -p 10.0.2.15:8080 -h /usr/share/nas/www
   187  11m smbd -D
-  188 1692 /sbin/syslogd -n -O /var/log/messages -s 256 -b 1
-  189 1676 /sbin/klogd -n
-  191 1832 -/bin/sh
-  194 4672 {smbd-notifyd} smbd -D
-  195 4296 {smbd-cleanupd} smbd -D
-  210 1452 sleep 60
-  213 1688 /sbin/getty -L ttyS0 115200 vt100
-  219 1732 ps -o pid,rss,args
+  188 1744 /sbin/syslogd -n -O /var/log/messages -s 256 -b 1
+  189 1624 /sbin/klogd -n
+  191 1900 -/bin/sh
+  194 4580 {smbd-notifyd} smbd -D
+  195 4344 {smbd-cleanupd} smbd -D
+  210 1364 sleep 60
+  213 1680 /sbin/getty -L ttyS0 115200 vt100
+  219 1820 ps -o pid,rss,args
 
 ### free -k
 # free -k; echo "__E""8__"
               total        used        free      shared  buff/cache   available
-Mem:         232128       19156      183776        2100       29196      181968
+Mem:         232128       17892      185036        2100       29200      183228
 Swap:             0           0           0
 
 ### grep -iE "avahi|Service .*established|Server startup" /var/log/messages | tail -8
 # grep -iE "avahi|Service .*established|Server startup" /var/log/messages | tail
  -8; echo "__E""9__"
-Dec  8 12:48:45 ls220d daemon.info avahi-daemon[153]: Service "ls220d" (/etc/avahi/services/nas.service) successfully established.
-Dec  8 12:48:46 ls220d daemon.info avahi-daemon[153]: Leaving mDNS multicast group on interface eth0.IPv6 with address fe80::5054:ff:fe12:3456.
-Dec  8 12:48:46 ls220d daemon.info avahi-daemon[153]: Joining mDNS multicast group on interface eth0.IPv6 with address fec0::5054:ff:fe12:3456.
-Dec  8 12:48:46 ls220d daemon.info avahi-daemon[153]: Registering new address record for fec0::5054:ff:fe12:3456 on eth0.IPv6.
-Dec  8 12:48:46 ls220d daemon.info avahi-daemon[153]: Withdrawing address record for fe80::5054:ff:fe12:3456 on eth0.
+Dec  8 13:22:22 ls220d daemon.info avahi-daemon[153]: Service "ls220d" (/etc/avahi/services/nas.service) successfully established.
+Dec  8 13:22:24 ls220d daemon.info avahi-daemon[153]: Leaving mDNS multicast group on interface eth0.IPv6 with address fe80::5054:ff:fe12:3456.
+Dec  8 13:22:24 ls220d daemon.info avahi-daemon[153]: Joining mDNS multicast group on interface eth0.IPv6 with address fec0::5054:ff:fe12:3456.
+Dec  8 13:22:24 ls220d daemon.info avahi-daemon[153]: Registering new address record for fec0::5054:ff:fe12:3456 on eth0.IPv6.
+Dec  8 13:22:24 ls220d daemon.info avahi-daemon[153]: Withdrawing address record for fe80::5054:ff:fe12:3456 on eth0.
 
 ### smbd -b | grep -iE "^ *Samba version|vfs_fruit|VFS_FRUIT" | head; smbd -V
 # smbd -b | grep -iE "^ *Samba version|vfs_fruit|VFS_FRUIT" | head; smbd -V; ech
@@ -159,9 +159,9 @@ cho "__E""15__"
 cat: can't open '/run/nas/last-alert': No such file or directory
 
 ### HOST smbclient -p 4445 -m SMB3 -U nas%testpass //127.0.0.1/timemachine -c 'ls; mkdir it-test; ls' 2>&1 | tail -5
-  .                                   D        0  Tue Dec  8 06:50:24 2026
-  ..                                  D        0  Tue Dec  8 06:50:24 2026
-  it-test                             D        0  Tue Dec  8 06:50:24 2026
+  .                                   D        0  Tue Dec  8 07:24:02 2026
+  ..                                  D        0  Tue Dec  8 07:24:02 2026
+  it-test                             D        0  Tue Dec  8 07:24:02 2026
 
 		1153433600 blocks of size 1024. 1153433600 blocks available
 
@@ -178,35 +178,35 @@ SMB1 disabled -- no workgroup available
 
 ### HOST ssh -p 2222 -i /workspace/nas-buildroot-ls220d/qemu-test/testkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes root@127.0.0.1 'echo SSH_KEY_OK; uptime' 2>&1 | tail -2
 SSH_KEY_OK
- 12:50:30 up 1 min,  load average: 0.26, 0.07, 0.02
+ 13:24:08 up 2 min,  load average: 0.66, 0.15, 0.04
 
 ### HOST ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o BatchMode=yes root@127.0.0.1 true 2>&1 | tail -1
 root@127.0.0.1: Permission denied (publickey).
 
 ### HOST curl -s --max-time 20 http://127.0.0.1:18080/status.json
-{"hostname":"ls220d","uptime_sec":115,"load":[0.27,0.08,0.02],"mem_kb":{"total":232128,"available":178292},"srv_kb":{"size":238567,"used":2271,"avail":219144,"use_pct":1},"srv_mode":"rw","srv_degraded":"","md":{"device":"/dev/md1","state":"clean","percent":null},"disks":[],"services":{"samba":true,"avahi":true,"sshd":true},"last_alert":""}
+{"hostname":"ls220d","uptime_sec":120,"load":[0.67,0.15,0.04],"mem_kb":{"total":232128,"available":178300},"srv_kb":{"size":238567,"used":2271,"avail":219144,"use_pct":1},"srv_mode":"rw","srv_degraded":"","md":{"device":"/dev/md1","state":"clean","percent":null},"disks":[],"services":{"samba":true,"avahi":true,"sshd":true},"last_alert":""}
 
 ### idle after 2 min
 # free -k; ps -o pid,rss,args; cat /proc/meminfo | head -6; echo "__E""16__"
               total        used        free      shared  buff/cache   available
-Mem:         232128       22396      172032        2324       37700      178188
+Mem:         232128       22032      172388        2324       37708      178552
 Swap:             0           0           0
 PID   RSS  COMMAND
-    1 1644 init
+    1 1688 init
     2    0 [kthreadd]
     3    0 [pool_workqueue_]
     4    0 [kworker/R-slub_]
     5    0 [kworker/0:0-pm]
     6    0 [kworker/0:0H-kb]
     7    0 [kworker/0:1-dev]
-    8    0 [kworker/u4:0-ev]
+    8    0 [kworker/u4:0-ip]
     9    0 [kworker/R-mm_pe]
    10    0 [rcu_tasks_trace]
    11    0 [ksoftirqd/0]
    12    0 [kdevtmpfs]
    13    0 [kworker/R-inet_]
    14    0 [oom_reaper]
-   15    0 [kworker/u4:1-ex]
+   15    0 [kworker/u4:1-ev]
    16    0 [kworker/R-write]
    17    0 [kcompactd0]
    18    0 [kworker/R-kbloc]
@@ -227,31 +227,31 @@ PID   RSS  COMMAND
    34    0 [kworker/0:2]
    35    0 [jbd2/vda-8]
    36    0 [kworker/R-ext4-]
-   61    0 [md1_raid1]
-   70    0 [kworker/0:1H]
+   37    0 [kworker/0:1H-kb]
+   62    0 [md1_raid1]
    72    0 [jbd2/md1-8]
    73    0 [kworker/R-ext4-]
-  116 1968 ntpd -n -N -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org
-  147  832 udhcpc -t1 -A3 -b -R -O search -O staticroutes -p /var/run/udhcpc.et
-  153 2008 avahi-daemon: running [ls220d.local]
-  156 3800 sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
-  161 1420 mdadm --monitor --scan --daemonise --program /usr/libexec/nas-alert 
+  116 1964 ntpd -n -N -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org
+  147  796 udhcpc -t1 -A3 -b -R -O search -O staticroutes -p /var/run/udhcpc.et
+  153 1964 avahi-daemon: running [ls220d.local]
+  156 3664 sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
+  161 1356 mdadm --monitor --scan --daemonise --program /usr/libexec/nas-alert 
   165 1836 {nas-housekeepin} /bin/sh /usr/sbin/nas-housekeeping
-  170 1752 httpd -f -p 10.0.2.15:8080 -h /usr/share/nas/www
+  171 1796 httpd -f -p 10.0.2.15:8080 -h /usr/share/nas/www
   187  11m smbd -D
-  188 1692 /sbin/syslogd -n -O /var/log/messages -s 256 -b 1
-  189 1676 /sbin/klogd -n
-  191 1864 -/bin/sh
-  194 4708 {smbd-notifyd} smbd -D
-  195 4444 {smbd-cleanupd} smbd -D
-  321 1444 sleep 60
-  325 1688 /sbin/getty -L ttyS0 115200 vt100
-  327 1760 ps -o pid,rss,args
+  188 1744 /sbin/syslogd -n -O /var/log/messages -s 256 -b 1
+  189 1624 /sbin/klogd -n
+  191 1932 -/bin/sh
+  194 4668 {smbd-notifyd} smbd -D
+  195 4556 {smbd-cleanupd} smbd -D
+  321 1372 sleep 60
+  325 1728 /sbin/getty -L ttyS0 115200 vt100
+  327 1696 ps -o pid,rss,args
 MemTotal:         232128 kB
-MemFree:          172032 kB
-MemAvailable:     178188 kB
-Buffers:            2044 kB
-Cached:            34048 kB
+MemFree:          172388 kB
+MemAvailable:     178552 kB
+Buffers:            2048 kB
+Cached:            34052 kB
 SwapCached:            0 kB
 
 ### smbd mdns check
