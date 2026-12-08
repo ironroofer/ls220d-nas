@@ -1,0 +1,117 @@
+#!/bin/sh
+# Early boot, run from inittab before rcS. Root is already mounted read-only
+# by the project's initrd. This script must not remount / rw.
+
+log() { printf 'nas-boot: %s\n' "$*" >/dev/console; }
+
+mkdir -p /run /tmp /var
+mount -t tmpfs -o mode=0755,nosuid,nodev,size=16m tmpfs /run
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=32m tmpfs /tmp
+mount -t tmpfs -o mode=0755,nosuid,nodev,size=32m tmpfs /var
+mkdir -p /run/lock /run/nas /run/samba /run/mdadm \
+	/var/log /var/log/samba /var/tmp /var/cache /var/cache/samba \
+	/var/lib /var/lib/samba /var/lib/samba/private /var/lock /var/spool
+ln -sfn /run /var/run
+# sshd privilege separation dir (hidden by the /var tmpfs). IT fix.
+mkdir -p /var/empty && chmod 755 /var/empty
+chmod 700 /var/lib/samba /var/lib/samba/private
+
+if [ -f /etc/sysctl.d/nas.conf ]; then
+	sysctl -p /etc/sysctl.d/nas.conf >/dev/null 2>&1 || true
+fi
+
+# Data and swap are metadata 1.2. The initrd does not assemble them:
+# `mdadm --assemble --scan` with no ARRAY lines is a no-op, and a 1.2
+# member is not a visible ext4/swap filesystem. Root is a plain ext4
+# partition, already mounted.
+mdadm --examine --scan > /run/mdadm.conf 2>/dev/null || true
+if grep -q '^ARRAY' /run/mdadm.conf 2>/dev/null; then
+	echo 'PROGRAM /usr/libexec/nas-alert' >> /run/mdadm.conf
+	mdadm --assemble --scan --run --config=/run/mdadm.conf || log 'md assemble failed'
+else
+	log 'no md superblocks found'
+fi
+
+srv=$(blkid -t LABEL=BRDATA -o device 2>/dev/null | head -n 1)
+if [ -n "$srv" ]; then
+	mkdir -p /srv
+	fsck.ext4 -p "$srv" >/dev/console 2>&1 || true
+	if ! mount -t ext4 -o noatime,nodiratime "$srv" /srv; then
+		log "mount $srv on /srv failed; trying read-only"
+		mount -t ext4 -o ro,noatime "$srv" /srv || log '/srv not mounted'
+	fi
+else
+	log 'no filesystem labelled BRDATA'
+fi
+
+for sw in $(blkid -t TYPE=swap -o device 2>/dev/null); do
+	swapon "$sw" 2>/dev/null || true
+done
+
+bootdev=$(blkid -t LABEL=BRBOOT -o device 2>/dev/null | head -n 1)
+if [ -n "$bootdev" ]; then
+	mkdir -p /boot
+	mount -t ext3 -o noatime "$bootdev" /boot || log "boot mount $bootdev failed"
+fi
+
+bind_file() {
+	src=$1
+	dst=$2
+	[ -f "$src" ] || return 0
+	[ -e "$dst" ] || return 0
+	mount --bind "$src" "$dst" || log "bind $src failed"
+}
+
+seed_ssh() {
+	dir=$1
+	if [ ! -s "$dir/ssh_host_ed25519_key" ]; then
+		# Kernel >= 5.4 jitter entropy seeds getrandom() early; no haveged needed.
+		ssh-keygen -q -t ed25519 -f "$dir/ssh_host_ed25519_key" -N ''
+		ssh-keygen -q -t rsa -b 3072 -f "$dir/ssh_host_rsa_key" -N ''
+	fi
+	chmod 600 "$dir"/ssh_host_*_key 2>/dev/null || true
+	chmod 644 "$dir"/ssh_host_*.pub "$dir"/authorized_keys 2>/dev/null || true
+}
+
+if awk '$2=="/srv"{found=1} END{exit !found}' /proc/mounts; then
+	cfg=/srv/.nas-config
+	mkdir -p "$cfg/ssh" "$cfg/samba/private" "$cfg/logs" \
+		/srv/share /srv/timemachine /srv/.nas-images/incoming
+	chown nas:nas /srv/share /srv/timemachine 2>/dev/null || true
+	chmod 755 /srv/share /srv/timemachine
+	chmod 700 "$cfg/ssh" "$cfg/samba" "$cfg/samba/private"
+
+	[ -s "$cfg/smb.conf" ] || cp /etc/samba/smb.conf "$cfg/smb.conf"
+	[ -s "$cfg/alert.conf" ] || cp /etc/nas/alert.conf "$cfg/alert.conf"
+	if [ ! -s "$cfg/ssh/authorized_keys" ] && [ -s /etc/ssh/authorized_keys ]; then
+		cp /etc/ssh/authorized_keys "$cfg/ssh/authorized_keys"
+	fi
+	: >> "$cfg/logs/alert.log"
+	seed_ssh "$cfg/ssh"
+
+	bind_file "$cfg/ssh/ssh_host_ed25519_key" /etc/ssh/ssh_host_ed25519_key
+	bind_file "$cfg/ssh/ssh_host_ed25519_key.pub" /etc/ssh/ssh_host_ed25519_key.pub
+	bind_file "$cfg/ssh/ssh_host_rsa_key" /etc/ssh/ssh_host_rsa_key
+	bind_file "$cfg/ssh/ssh_host_rsa_key.pub" /etc/ssh/ssh_host_rsa_key.pub
+	bind_file "$cfg/ssh/authorized_keys" /etc/ssh/authorized_keys
+	bind_file "$cfg/smb.conf" /etc/samba/smb.conf
+	bind_file "$cfg/alert.conf" /etc/nas/alert.conf
+	mount --bind "$cfg/samba" /var/lib/samba || log 'samba state bind failed'
+	# inittab runs `hostname -F /etc/hostname` after this script. Root is
+	# read-only, so cover that file with the persistent name.
+	if [ -s "$cfg/hostname" ]; then
+		cp "$cfg/hostname" /run/nas/hostname
+		bind_file /run/nas/hostname /etc/hostname
+	fi
+else
+	log 'persistent config unavailable; generating ephemeral host keys'
+	mkdir -p /run/nas-ssh
+	chmod 700 /run/nas-ssh
+	seed_ssh /run/nas-ssh
+	bind_file /run/nas-ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
+	bind_file /run/nas-ssh/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ed25519_key.pub
+	bind_file /run/nas-ssh/ssh_host_rsa_key /etc/ssh/ssh_host_rsa_key
+	bind_file /run/nas-ssh/ssh_host_rsa_key.pub /etc/ssh/ssh_host_rsa_key.pub
+fi
+
+exit 0

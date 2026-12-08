@@ -1,0 +1,4 @@
+# Copy this file to board/authorized_keys (one OpenSSH public key per line).
+# board/authorized_keys is gitignored and is the only key file post-build.sh installs.
+# Do not commit a real key. A build with no board/authorized_keys still boots,
+# but SSH stays closed until a key is added under /srv/.nas-config/ssh/.

@@ -1,0 +1,31 @@
+#!/bin/sh
+PIDFILE=/run/mdadm-monitor.pid
+
+start() {
+	[ -s /run/mdadm.conf ] || { echo 'mdmonitor: no arrays'; return 0; }
+	grep -q '^ARRAY' /run/mdadm.conf || { echo 'mdmonitor: no arrays'; return 0; }
+	printf 'Starting mdadm monitor: '
+	mdadm --monitor --scan --daemonise \
+		--program /usr/libexec/nas-alert \
+		--delay 60 \
+		--pid-file "$PIDFILE" \
+		--config=/run/mdadm.conf
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping mdadm monitor: '
+	if [ -s "$PIDFILE" ]; then
+		kill "$(cat "$PIDFILE")" 2>/dev/null && echo OK || echo FAIL
+		rm -f "$PIDFILE"
+	else
+		echo OK
+	fi
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

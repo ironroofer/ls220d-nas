@@ -1,0 +1,22 @@
+#!/bin/sh
+PIDFILE=/run/nas-httpd.pid
+
+start() {
+	printf 'Starting status httpd: '
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/nas-httpd
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping status httpd: '
+	start-stop-daemon -K -p "$PIDFILE"
+	kill $(pidof httpd) 2>/dev/null
+	echo OK
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

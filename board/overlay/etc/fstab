@@ -1,0 +1,6 @@
+# nas-boot mounts /boot, /srv, swap, and the tmpfs mounts.
+# Do not list / as rw, and do not list tmpfs on /var: a later mount -a
+# would hide the persistent bind mounts.
+proc		/proc		proc	nosuid,nodev,noexec	0	0
+sysfs		/sys		sysfs	nosuid,nodev,noexec	0	0
+devpts		/dev/pts	devpts	mode=0620,gid=5,nosuid,noexec	0	0

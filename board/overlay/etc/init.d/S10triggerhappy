@@ -1,0 +1,38 @@
+#!/bin/sh
+# Power switch is gpio-keys KEY_ESC. Run thd as root, on that device only,
+# so a USB keyboard Escape does not power the NAS off.
+
+PIDFILE=/run/thd.pid
+TRIGGERS=/etc/triggerhappy/triggers.d
+
+find_gpio_keys() {
+	for e in /sys/class/input/event*; do
+		[ -r "$e/device/name" ] || continue
+		[ "$(cat "$e/device/name")" = "gpio-keys" ] || continue
+		echo "/dev/input/$(basename "$e")"
+		return 0
+	done
+	return 1
+}
+
+start() {
+	dev=$(find_gpio_keys) || { echo 'triggerhappy: no gpio-keys device'; return 0; }
+	printf 'Starting triggerhappy: '
+	start-stop-daemon -S -p "$PIDFILE" -x /usr/sbin/thd -- \
+		--daemon --triggers "$TRIGGERS" --socket /run/thd.socket \
+		--pidfile "$PIDFILE" "$dev"
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping triggerhappy: '
+	start-stop-daemon -K -p "$PIDFILE"
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

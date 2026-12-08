@@ -1,0 +1,47 @@
+#!/bin/sh
+# Shared hook for mdadm --monitor (PROGRAM) and smartd (-M exec).
+# Appends a line, updates /run/nas/last-alert, and optionally POSTs JSON.
+# WEBHOOK_URL is read from /etc/nas/alert.conf. The URL is not logged.
+
+if [ -d /srv/.nas-config/logs ]; then
+	LOG=/srv/.nas-config/logs/alert.log
+else
+	LOG=/var/log/nas-alert.log
+fi
+mkdir -p /run/nas "$(dirname "$LOG")" 2>/dev/null || true
+
+ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u)
+host=$(hostname 2>/dev/null || echo ls220d)
+
+if [ -n "$SMARTD_FAILTYPE" ] || [ -n "$SMARTD_MESSAGE" ]; then
+	src=smartd
+	msg=${SMARTD_MESSAGE:-${SMARTD_FAILTYPE} ${SMARTD_DEVICE}}
+elif [ -n "$1" ]; then
+	src=mdadm
+	msg="$*"
+else
+	src=manual
+	msg=$(cat)
+fi
+[ -n "$msg" ] || msg='(empty)'
+
+line="$ts $src $msg"
+printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
+printf '%s\n' "$line" > /run/nas/last-alert 2>/dev/null || true
+
+url=
+if [ -r /etc/nas/alert.conf ]; then
+	url=$(sed -n 's/^WEBHOOK_URL=//p' /etc/nas/alert.conf | head -n 1)
+fi
+case $url in
+''|'#'*) exit 0 ;;
+esac
+
+esc=$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r/ /g; s/\n/ /g')
+body=$(printf '{"ts":"%s","host":"%s","source":"%s","message":"%s"}' \
+	"$ts" "$host" "$src" "$esc")
+if ! curl -fsS --max-time 10 -H 'Content-Type: application/json' \
+	--data "$body" "$url" >/dev/null 2>>"$LOG"; then
+	printf '%s webhook failed\n' "$ts" >> "$LOG" 2>/dev/null || true
+fi
+exit 0

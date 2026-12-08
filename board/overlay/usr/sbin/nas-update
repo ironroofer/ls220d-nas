@@ -1,0 +1,122 @@
+#!/bin/sh
+# Install a rebuilt image without touching the running root filesystem.
+# Incoming files live in /srv/.nas-images/incoming/:
+#   uImage.buffalo  initrd.buffalo  rootfs.ext2
+# Boot files are copied to both ext3 boot partitions, previous names kept
+# as *.prev. The new root image is written only to the p2 that is NOT
+# mounted as /. Reboot, then --commit to mirror it onto the other disk.
+# --rollback restores *.prev on the boot partitions. It does not rewrite
+# a root filesystem that is currently mounted.
+
+IN=/srv/.nas-images/incoming
+IMG_K=$IN/uImage.buffalo
+IMG_I=$IN/initrd.buffalo
+IMG_R=$IN/rootfs.ext2
+
+usage() {
+	echo "usage: nas-update | nas-update --commit | nas-update --rollback" >&2
+	exit 1
+}
+
+rootdev() {
+	awk '$2=="/"{print $1; exit}' /proc/mounts
+}
+
+other_root() {
+	case $(rootdev) in
+	/dev/sda2) echo /dev/sdb2 ;;
+	/dev/sdb2) echo /dev/sda2 ;;
+	*) echo '' ;;
+	esac
+}
+
+# Mount every boot partition under /tmp (root is read-only, /mnt is too).
+mount_boots() {
+	n=0
+	for p in /dev/sda1 /dev/sdb1; do
+		[ -b "$p" ] || continue
+		n=$((n + 1))
+		mp=/tmp/nas-boot$n
+		mkdir -p "$mp"
+		if ! awk -v m="$mp" '$2==m{found=1} END{exit !found}' /proc/mounts; then
+			mount -t ext3 "$p" "$mp" || return 1
+		fi
+		eval "BOOT$n=$mp"
+	done
+	[ "$n" -ge 1 ] || return 1
+	BOOT_N=$n
+}
+
+each_boot() {
+	i=1
+	while [ "$i" -le "$BOOT_N" ]; do
+		eval "mp=\$BOOT$i"
+		"$1" "$mp" || return 1
+		i=$((i + 1))
+	done
+}
+
+install_one() {
+	mp=$1
+	if [ -f "$mp/uImage.buffalo" ]; then
+		cp -f "$mp/uImage.buffalo" "$mp/uImage.buffalo.prev"
+	fi
+	if [ -f "$mp/initrd.buffalo" ]; then
+		cp -f "$mp/initrd.buffalo" "$mp/initrd.buffalo.prev"
+	fi
+	cp -f "$IMG_K" "$mp/uImage.buffalo"
+	cp -f "$IMG_I" "$mp/initrd.buffalo"
+	echo "boot files installed on $mp"
+}
+
+restore_one() {
+	mp=$1
+	[ -f "$mp/uImage.buffalo.prev" ] || { echo "missing $mp/uImage.buffalo.prev" >&2; return 1; }
+	[ -f "$mp/initrd.buffalo.prev" ] || { echo "missing $mp/initrd.buffalo.prev" >&2; return 1; }
+	cp -f "$mp/uImage.buffalo.prev" "$mp/uImage.buffalo"
+	cp -f "$mp/initrd.buffalo.prev" "$mp/initrd.buffalo"
+	echo "restored boot files on $mp"
+}
+
+case ${1:-} in
+--commit)
+	dst=$(other_root)
+	src=$(rootdev)
+	[ -n "$dst" ] || { echo "root $src is not sda2/sdb2" >&2; exit 1; }
+	echo "copying $src onto $dst"
+	dd if="$src" of="$dst" bs=4M
+	sync
+	echo 'both root partitions now match the running image'
+	;;
+--rollback)
+	mount_boots || { echo 'cannot mount boot partitions' >&2; exit 1; }
+	each_boot restore_one || exit 1
+	sync
+	echo 'reboot to load the previous kernel and initrd'
+	echo 'the previous root UUID is still on the disk that was not overwritten'
+	;;
+'')
+	[ -f "$IMG_K" ] && [ -f "$IMG_I" ] && [ -f "$IMG_R" ] || {
+		echo "need $IMG_K $IMG_I $IMG_R" >&2
+		exit 1
+	}
+	dst=$(other_root)
+	[ -n "$dst" ] || { echo "refusing: root is $(rootdev), want /dev/sda2 or /dev/sdb2" >&2; exit 1; }
+	part_bytes=$(blockdev --getsize64 "$dst" 2>/dev/null || true)
+	img_bytes=$(wc -c < "$IMG_R")
+	if [ -n "$part_bytes" ] && [ "$img_bytes" -gt "$part_bytes" ]; then
+		echo "root image ($img_bytes) is larger than $dst ($part_bytes)" >&2
+		exit 1
+	fi
+	mount_boots || { echo 'cannot mount boot partitions' >&2; exit 1; }
+	each_boot install_one || exit 1
+	echo "writing root image to $dst (running root is left untouched)"
+	dd if="$IMG_R" of="$dst" bs=4M
+	sync
+	echo 'reboot to switch. If the new image is good, run: nas-update --commit'
+	echo 'If it is not, from the old or new system: nas-update --rollback && reboot'
+	;;
+*)
+	usage
+	;;
+esac

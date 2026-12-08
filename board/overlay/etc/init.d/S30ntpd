@@ -1,0 +1,22 @@
+#!/bin/sh
+PIDFILE=/run/nas-ntp.pid
+
+start() {
+	printf 'Starting ntpd: '
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/sbin/nas-ntp
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping ntpd: '
+	start-stop-daemon -K -p "$PIDFILE"
+	kill $(pidof ntpd) 2>/dev/null
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -1,0 +1,1 @@
+nas -1 nas -1 * /srv/share /sbin/nologin - NAS

@@ -1,0 +1,27 @@
+#!/bin/sh
+# orion_wdt. Pat every 10s, hardware timeout 60s. If this reboot-loops
+# the board, remove this script; U-Boot on some units already arms a
+# watchdog with a shorter window.
+
+PIDFILE=/run/watchdog.pid
+
+start() {
+	[ -c /dev/watchdog ] || { echo 'watchdog: no /dev/watchdog'; return 0; }
+	printf 'Starting watchdog: '
+	start-stop-daemon -S -b -m -p "$PIDFILE" -x /sbin/watchdog -- \
+		-F -T 60 -t 10 /dev/watchdog
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+stop() {
+	printf 'Stopping watchdog: '
+	start-stop-daemon -K -p "$PIDFILE"
+	[ $? = 0 ] && echo OK || echo FAIL
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; sleep 1; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

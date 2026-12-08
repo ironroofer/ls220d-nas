@@ -1,0 +1,104 @@
+#!/bin/sh
+# BusyBox httpd CGI. Read-only. No credentials, no webhook URL.
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+host=$(hostname 2>/dev/null || echo ls220d)
+up=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)
+read -r l1 l2 l3 _ < /proc/loadavg
+mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+mem_avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+
+srv_size=null
+srv_used=null
+srv_avail=null
+srv_pct=null
+if mountpoint -q /srv 2>/dev/null; then
+	set -- $(df -P /srv | awk 'NR==2 {print $2, $3, $4, $5}')
+	srv_size=${1:-null}
+	srv_used=${2:-null}
+	srv_avail=${3:-null}
+	srv_pct=$(printf '%s' "${4:-}" | tr -d '%')
+	[ -n "$srv_pct" ] || srv_pct=null
+fi
+
+md_dev=$(awk '$2=="/srv"{print $1; exit}' /proc/mounts)
+md_state=unknown
+md_pct=null
+if [ -n "$md_dev" ] && [ -r /proc/mdstat ]; then
+	block=$(awk -v d="$(basename "$md_dev")" '
+		$1==d {p=1}
+		p {print}
+		p && NF==0 {exit}
+	' /proc/mdstat)
+	case $block in
+	*recovery*|*resync*)
+		md_state=resyncing
+		md_pct=$(printf '%s' "$block" | sed -n 's/.*\([0-9][0-9]*\)\.[0-9]%.*/\1/p' | head -n 1)
+		[ -n "$md_pct" ] || md_pct=null
+		;;
+	*'[U_]'*|*'[_U]'*|degraded*)
+		md_state=degraded
+		;;
+	*'[UU]'*)
+		md_state=clean
+		;;
+	esac
+fi
+
+disk_json=
+for dev in /dev/sda /dev/sdb; do
+	[ -b "$dev" ] || continue
+	name=$(basename "$dev")
+	health=unknown
+	temp=null
+	standby=false
+	out=$(smartctl -n standby -H -A "$dev" 2>/dev/null)
+	rc=$?
+	if [ "$rc" -eq 2 ]; then
+		standby=true
+		health=standby
+	else
+		h=$(printf '%s\n' "$out" | sed -n 's/.*: //p' | grep -E 'PASSED|FAILED' | head -n 1)
+		[ -n "$h" ] && health=$h
+		t=$(printf '%s\n' "$out" | awk '/Temperature_Celsius/ {print $10; exit}')
+		[ -n "$t" ] && temp=$t
+	fi
+	item=$(printf '{"name":"%s","health":"%s","temp_c":%s,"standby":%s}' \
+		"$name" "$(json_escape "$health")" "$temp" "$standby")
+	if [ -n "$disk_json" ]; then
+		disk_json=$disk_json,$item
+	else
+		disk_json=$item
+	fi
+done
+
+samba=false
+avahi=false
+sshd=false
+pidof smbd >/dev/null 2>&1 && samba=true
+pidof avahi-daemon >/dev/null 2>&1 && avahi=true
+pidof sshd >/dev/null 2>&1 && sshd=true
+
+alert=
+[ -r /run/nas/last-alert ] && alert=$(cat /run/nas/last-alert)
+
+printf '{'
+printf '"hostname":"%s",' "$(json_escape "$host")"
+printf '"uptime_sec":%s,' "$up"
+printf '"load":[%s,%s,%s],' "${l1:-0}" "${l2:-0}" "${l3:-0}"
+printf '"mem_kb":{"total":%s,"available":%s},' "${mem_total:-0}" "${mem_avail:-0}"
+printf '"srv_kb":{"size":%s,"used":%s,"avail":%s,"use_pct":%s},' \
+	"$srv_size" "$srv_used" "$srv_avail" "$srv_pct"
+printf '"md":{"device":"%s","state":"%s","percent":%s},' \
+	"$(json_escape "$md_dev")" "$md_state" "$md_pct"
+printf '"disks":[%s],' "$disk_json"
+printf '"services":{"samba":%s,"avahi":%s,"sshd":%s},' "$samba" "$avahi" "$sshd"
+printf '"last_alert":"%s"' "$(json_escape "$alert")"
+printf '}\n'

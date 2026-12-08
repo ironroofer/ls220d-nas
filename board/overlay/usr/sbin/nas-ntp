@@ -1,0 +1,14 @@
+#!/bin/sh
+# No rs5c372 on the LS220D DTS, so the clock comes up near the epoch.
+# BusyBox ntpd steps when the offset is over one second, and it keeps
+# retrying peers if DNS or the link is not up yet.
+i=0
+while [ "$i" -lt 60 ]; do
+	ip route show 2>/dev/null | grep -q '^default' && break
+	i=$((i + 1))
+	sleep 5
+done
+exec ntpd -n -N \
+	-p 0.pool.ntp.org \
+	-p 1.pool.ntp.org \
+	-p 2.pool.ntp.org

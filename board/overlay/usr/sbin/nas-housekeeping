@@ -1,0 +1,128 @@
+#!/bin/sh
+# Fan speed from the hottest awake disk, and RAID state on the LEDs.
+# gpio-fan speed-map in the LS220D DTS, low index to high:
+#   0 = off (0 rpm), 1 = ~1850, 2 = ~2600, 3 = ~3500.
+# smartctl -n standby does not spin a sleeping disk up.
+# Bay map assumption: ata1/sda is bay 1, ata2/sdb is bay 2.
+
+led() {
+	printf '%s\n' "$2" > "/sys/class/leds/$1/brightness" 2>/dev/null || true
+}
+
+fan_dev() {
+	for c in /sys/class/thermal/cooling_device*; do
+		[ -r "$c/type" ] || continue
+		case $(cat "$c/type") in
+		gpio-fan|Fan) printf '%s\n' "$c"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+disk_temp() {
+	dev=$1
+	out=$(smartctl -n standby -A "$dev" 2>/dev/null) || return 1
+	printf '%s\n' "$out" | awk '/Temperature_Celsius/ {print $10; exit}'
+}
+
+set_fan() {
+	dev=$1
+	state=$2
+	[ -n "$dev" ] || return 0
+	cur=$(cat "$dev/cur_state" 2>/dev/null || echo 0)
+	[ "$cur" = "$state" ] && return 0
+	printf '%s\n' "$state" > "$dev/cur_state" 2>/dev/null || true
+}
+
+# Hysteresis: cool down two degrees below the step that raised the fan.
+fan_state_for() {
+	temp=$1
+	prev=$2
+	if [ "$temp" -ge 48 ]; then
+		echo 3
+	elif [ "$temp" -ge 42 ]; then
+		if [ "$prev" -ge 3 ] && [ "$temp" -ge 46 ]; then echo 3; else echo 2; fi
+	elif [ "$temp" -ge 35 ]; then
+		if [ "$prev" -ge 2 ] && [ "$temp" -ge 40 ]; then echo 2; else echo 1; fi
+	else
+		# IT: never stop the fan; the SoC has no fan-linked thermal zone here.
+		echo 1
+	fi
+}
+
+update_leds() {
+	led 'led:function:red' 0
+	led 'led:function:white' 0
+	led 'led:hdd1:red' 0
+	led 'led:hdd2:red' 0
+	src=$(awk '$2=="/srv"{print $1; exit}' /proc/mounts)
+	base=$(basename "$src" 2>/dev/null)
+	st=unknown
+	if [ -n "$base" ] && [ -r /proc/mdstat ]; then
+		block=$(awk -v d="$base" '$1==d {p=1} p {print} p && NF==0 {exit}' /proc/mdstat)
+		case $block in
+		*recovery*|*resync*) st=resync ;;
+		*'[U_]'*|*'[_U]'*|*'[U__]'*|degraded*) st=degraded ;;
+		*'[UU]'*) st=clean ;;
+		esac
+		case $block in
+		*sda*'[F]'*|*'sda(F)'*) led 'led:hdd1:red' 1 ;;
+		esac
+		case $block in
+		*sdb*'[F]'*|*'sdb(F)'*) led 'led:hdd2:red' 1 ;;
+		esac
+		case $block in
+		*'[_U]'*) led 'led:hdd1:red' 1 ;;
+		*'[U_]'*) led 'led:hdd2:red' 1 ;;
+		esac
+	fi
+	case $st in
+	clean)
+		led 'led:power:white' 1
+		led 'led:power:red' 0
+		led 'led:power:orange' 0
+		;;
+	resync)
+		led 'led:power:white' 0
+		led 'led:power:red' 0
+		led 'led:power:orange' 1
+		;;
+	degraded)
+		led 'led:power:white' 0
+		led 'led:power:red' 1
+		led 'led:power:orange' 0
+		;;
+	*)
+		led 'led:power:white' 1
+		led 'led:power:red' 0
+		led 'led:power:orange' 0
+		;;
+	esac
+}
+
+FAN=$(fan_dev || true)
+prev=1
+if [ -n "$FAN" ]; then
+	set_fan "$FAN" 1
+fi
+
+while true; do
+	hot=
+	for d in /dev/sda /dev/sdb; do
+		[ -b "$d" ] || continue
+		t=$(disk_temp "$d") || continue
+		case $t in
+		''|*[!0-9]*) continue ;;
+		esac
+		if [ -z "$hot" ] || [ "$t" -gt "$hot" ]; then
+			hot=$t
+		fi
+	done
+	if [ -n "$hot" ]; then
+		st=$(fan_state_for "$hot" "$prev")
+		prev=$st
+		set_fan "$FAN" "$st"
+	fi
+	update_leds
+	sleep 60
+done
