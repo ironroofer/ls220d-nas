@@ -19,10 +19,25 @@ fan_dev() {
 	return 1
 }
 
+# Prints the temperature, "standby", or "none" (awake but no reading).
+# smartctl's exit status is a bitmask: bit 1 (2) = could not open / in
+# standby with -n standby, bit 0 = command line error. Higher bits (e.g. 64,
+# errors in the log) still come with a valid attribute table.
 disk_temp() {
 	dev=$1
-	out=$(smartctl -n standby -A "$dev" 2>/dev/null) || return 1
-	printf '%s\n' "$out" | awk '/Temperature_Celsius/ {print $10; exit}'
+	out=$(smartctl -n standby -A "$dev" 2>/dev/null)
+	rc=$?
+	if [ $((rc & 3)) -ne 0 ]; then
+		echo standby
+		return 0
+	fi
+	# 194 Temperature_Celsius, else 190 Airflow_Temperature_Cel.
+	t=$(printf '%s\n' "$out" | awk '$1==194 {print $10; exit}')
+	[ -n "$t" ] || t=$(printf '%s\n' "$out" | awk '$1==190 {print $10; exit}')
+	case $t in
+	''|*[!0-9]*) echo none ;;
+	*) echo "$t" ;;
+	esac
 }
 
 set_fan() {
@@ -62,20 +77,22 @@ update_leds() {
 		block=$(awk -v d="$base" '$1==d {p=1} p {print} p && NF==0 {exit}' /proc/mdstat)
 		case $block in
 		*recovery*|*resync*) st=resync ;;
-		*'[U_]'*|*'[_U]'*|*'[U__]'*|degraded*) st=degraded ;;
+		*'[U_]'*|*'[_U]'*|*'[U__]'*|*'(F)'*|degraded*) st=degraded ;;
 		*'[UU]'*) st=clean ;;
 		esac
-		case $block in
-		*sda*'[F]'*|*'sda(F)'*) led 'led:hdd1:red' 1 ;;
-		esac
-		case $block in
-		*sdb*'[F]'*|*'sdb(F)'*) led 'led:hdd2:red' 1 ;;
-		esac
+		# Failed members look like sda4[0](F) in /proc/mdstat.
+		for m in $(printf '%s\n' "$block" | tr ' ' '\n' | sed -n 's/^\(sd[a-z]\)[0-9]*\[[0-9]*\](F)$/\1/p'); do
+			case $m in
+			sda) led 'led:hdd1:red' 1 ;;
+			sdb) led 'led:hdd2:red' 1 ;;
+			esac
+		done
 		case $block in
 		*'[_U]'*) led 'led:hdd1:red' 1 ;;
 		*'[U_]'*) led 'led:hdd2:red' 1 ;;
 		esac
 	fi
+	[ -e /run/nas/srv-degraded ] && st=degraded
 	case $st in
 	clean)
 		led 'led:power:white' 1
@@ -108,18 +125,25 @@ fi
 
 while true; do
 	hot=
+	blind=0
 	for d in /dev/sda /dev/sdb; do
 		[ -b "$d" ] || continue
-		t=$(disk_temp "$d") || continue
+		t=$(disk_temp "$d")
 		case $t in
-		''|*[!0-9]*) continue ;;
+		standby) continue ;;
+		none) blind=1; continue ;;
 		esac
 		if [ -z "$hot" ] || [ "$t" -gt "$hot" ]; then
 			hot=$t
 		fi
 	done
-	if [ -n "$hot" ]; then
-		st=$(fan_state_for "$hot" "$prev")
+	st=
+	[ -n "$hot" ] && st=$(fan_state_for "$hot" "$prev")
+	# An awake disk we cannot read: run at least state 2.
+	if [ "$blind" = 1 ] && { [ -z "$st" ] || [ "$st" -lt 2 ]; }; then
+		st=2
+	fi
+	if [ -n "$st" ]; then
 		prev=$st
 		set_fan "$FAN" "$st"
 	fi

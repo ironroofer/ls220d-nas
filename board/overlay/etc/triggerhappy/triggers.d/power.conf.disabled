@@ -1,0 +1,8 @@
+# DISABLED for the first hardware boots (issue #15). triggerhappy only reads
+# files ending in .conf, so this file is ignored.
+# The LS220D slide switch is gpio-keys KEY_ESC (active-low in the DTS), but
+# which position reports value 1 is unverified. Capture the real events first
+# (hexdump -C /dev/input/eventN while moving the switch both ways), then
+# rename this file to power.conf. Note poweroff restarts the SoC into U-Boot
+# here (restart-poweroff); it does not cut power.
+#KEY_ESC		1	/sbin/poweroff

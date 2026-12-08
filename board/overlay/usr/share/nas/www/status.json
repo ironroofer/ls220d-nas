@@ -88,6 +88,9 @@ pidof sshd >/dev/null 2>&1 && sshd=true
 
 alert=
 [ -r /run/nas/last-alert ] && alert=$(cat /run/nas/last-alert)
+srv_degraded=
+[ -r /run/nas/srv-degraded ] && srv_degraded=$(cat /run/nas/srv-degraded)
+srv_mode=$(awk '$2=="/srv" {split($4, o, ","); print o[1]; exit}' /proc/mounts)
 
 printf '{'
 printf '"hostname":"%s",' "$(json_escape "$host")"
@@ -96,6 +99,7 @@ printf '"load":[%s,%s,%s],' "${l1:-0}" "${l2:-0}" "${l3:-0}"
 printf '"mem_kb":{"total":%s,"available":%s},' "${mem_total:-0}" "${mem_avail:-0}"
 printf '"srv_kb":{"size":%s,"used":%s,"avail":%s,"use_pct":%s},' \
 	"$srv_size" "$srv_used" "$srv_avail" "$srv_pct"
+printf '"srv_mode":"%s","srv_degraded":"%s",' "${srv_mode:-unmounted}" "$(json_escape "$srv_degraded")"
 printf '"md":{"device":"%s","state":"%s","percent":%s},' \
 	"$(json_escape "$md_dev")" "$md_state" "$md_pct"
 printf '"disks":[%s],' "$disk_json"

@@ -32,27 +32,66 @@ else
 	log 'no md superblocks found'
 fi
 
-srv=$(blkid -t LABEL=BRDATA -o device 2>/dev/null | head -n 1)
-if [ -n "$srv" ]; then
-	mkdir -p /srv
-	fsck.ext4 -p "$srv" >/dev/console 2>&1 || true
-	if ! mount -t ext4 -o noatime,nodiratime "$srv" /srv; then
-		log "mount $srv on /srv failed; trying read-only"
-		mount -t ext4 -o ro,noatime "$srv" /srv || log '/srv not mounted'
-	fi
-else
-	log 'no filesystem labelled BRDATA'
-fi
-
-for sw in $(blkid -t TYPE=swap -o device 2>/dev/null); do
-	swapon "$sw" 2>/dev/null || true
+# Data: only an assembled md RAID1 may be /srv. A raw member, a USB disk or
+# an old array that happens to carry the BRDATA label is ignored.
+md_level() { cat "/sys/block/$(basename "$(readlink -f "$1")")/md/level" 2>/dev/null; }
+srv=
+for d in $(blkid -t LABEL=BRDATA -o device 2>/dev/null); do
+	case $(readlink -f "$d") in
+	/dev/md*)
+		if [ "$(md_level "$d")" = raid1 ]; then srv=$d; break; fi
+		log "BRDATA on $d is not raid1 ($(md_level "$d")); ignored"
+		;;
+	*) log "BRDATA on non-md device $d ignored" ;;
+	esac
 done
 
-bootdev=$(blkid -t LABEL=BRBOOT -o device 2>/dev/null | head -n 1)
-if [ -n "$bootdev" ]; then
-	mkdir -p /boot
-	mount -t ext3 -o noatime "$bootdev" /boot || log "boot mount $bootdev failed"
+degraded() {
+	mkdir -p /run/nas
+	printf '%s\n' "$*" > /run/nas/srv-degraded
+	log "$*"
+	printf '%s\n' "$*" | /usr/libexec/nas-alert >/dev/null 2>&1 || true
+}
+
+if [ -n "$srv" ]; then
+	mkdir -p /srv
+	# fsck -p: 0 clean, 1 fixed, 2 fixed (reboot advised), >=4 not fixed.
+	rc=0
+	fsck.ext4 -p "$srv" >/dev/console 2>&1 || rc=$?
+	if [ "$rc" -lt 4 ]; then
+		if ! mount -t ext4 -o noatime,nodiratime "$srv" /srv; then
+			mount -t ext4 -o ro,noatime "$srv" /srv \
+				&& degraded "rw mount of $srv failed; /srv is READ-ONLY" \
+				|| degraded "/srv not mounted: mount of $srv failed"
+		fi
+	else
+		# Never put a filesystem that fsck could not repair into rw use.
+		mount -t ext4 -o ro,noatime "$srv" /srv \
+			&& degraded "fsck of $srv failed (exit $rc); /srv is READ-ONLY, repair by hand" \
+			|| degraded "fsck of $srv failed (exit $rc) and ro mount failed; /srv not mounted"
+	fi
+else
+	log 'no md RAID1 filesystem labelled BRDATA'
 fi
+
+# Swap: md devices only (never a USB stick's swap partition).
+for sw in $(blkid -t TYPE=swap -o device 2>/dev/null); do
+	case $(readlink -f "$sw") in
+	/dev/md*) swapon "$sw" 2>/dev/null || true ;;
+	*) log "swap on non-md device $sw ignored" ;;
+	esac
+done
+
+# /boot: partition 1 of disk 0 (what U-Boot reads), else disk 1. Read-only:
+# U-Boot does not replay the ext3 journal. nas-update remounts it rw only
+# while it writes.
+for p in /dev/sda1 /dev/sdb1; do
+	[ -b "$p" ] || continue
+	[ "$(blkid -p -o value -s LABEL "$p" 2>/dev/null)" = BRBOOT ] || continue
+	mkdir -p /boot
+	mount -t ext3 -o ro,noatime "$p" /boot || log "boot mount $p failed"
+	break
+done
 
 bind_file() {
 	src=$1
@@ -73,21 +112,28 @@ seed_ssh() {
 	chmod 644 "$dir"/ssh_host_*.pub "$dir"/authorized_keys 2>/dev/null || true
 }
 
-if awk '$2=="/srv"{found=1} END{exit !found}' /proc/mounts; then
+srv_mode=$(awk '$2=="/srv" {split($4, o, ","); print o[1]; exit}' /proc/mounts)
+# A read-only /srv still provides config and keys, but cannot seed them.
+if [ "$srv_mode" = ro ] && [ ! -s /srv/.nas-config/ssh/ssh_host_ed25519_key ]; then
+	srv_mode=
+fi
+if [ -n "$srv_mode" ]; then
 	cfg=/srv/.nas-config
-	mkdir -p "$cfg/ssh" "$cfg/samba/private" "$cfg/logs" \
-		/srv/share /srv/timemachine /srv/.nas-images/incoming
-	chown nas:nas /srv/share /srv/timemachine 2>/dev/null || true
-	chmod 755 /srv/share /srv/timemachine
-	chmod 700 "$cfg/ssh" "$cfg/samba" "$cfg/samba/private"
+	if [ "$srv_mode" = rw ]; then
+		mkdir -p "$cfg/ssh" "$cfg/samba/private" "$cfg/logs" \
+			/srv/share /srv/timemachine /srv/.nas-images/incoming
+		chown nas:nas /srv/share /srv/timemachine 2>/dev/null || true
+		chmod 755 /srv/share /srv/timemachine
+		chmod 700 "$cfg/ssh" "$cfg/samba" "$cfg/samba/private"
 
-	[ -s "$cfg/smb.conf" ] || cp /etc/samba/smb.conf "$cfg/smb.conf"
-	[ -s "$cfg/alert.conf" ] || cp /etc/nas/alert.conf "$cfg/alert.conf"
-	if [ ! -s "$cfg/ssh/authorized_keys" ] && [ -s /etc/ssh/authorized_keys ]; then
-		cp /etc/ssh/authorized_keys "$cfg/ssh/authorized_keys"
+		[ -s "$cfg/smb.conf" ] || cp /etc/samba/smb.conf "$cfg/smb.conf"
+		[ -s "$cfg/alert.conf" ] || cp /etc/nas/alert.conf "$cfg/alert.conf"
+		if [ ! -s "$cfg/ssh/authorized_keys" ] && [ -s /etc/ssh/authorized_keys ]; then
+			cp /etc/ssh/authorized_keys "$cfg/ssh/authorized_keys"
+		fi
+		: >> "$cfg/logs/alert.log"
+		seed_ssh "$cfg/ssh"
 	fi
-	: >> "$cfg/logs/alert.log"
-	seed_ssh "$cfg/ssh"
 
 	bind_file "$cfg/ssh/ssh_host_ed25519_key" /etc/ssh/ssh_host_ed25519_key
 	bind_file "$cfg/ssh/ssh_host_ed25519_key.pub" /etc/ssh/ssh_host_ed25519_key.pub

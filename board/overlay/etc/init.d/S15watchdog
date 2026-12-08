@@ -1,11 +1,16 @@
 #!/bin/sh
-# orion_wdt. Pat every 10s, hardware timeout 60s. If this reboot-loops
-# the board, remove this script; U-Boot on some units already arms a
-# watchdog with a shorter window.
+# orion_wdt. Pat every 10s, hardware timeout 60s.
+# OPT-IN for the first hardware boots (issue #16): runs only if
+# /srv/.nas-config/watchdog.enable exists. Without the daemon the kernel
+# still services a watchdog that U-Boot left armed (orion_wdt marks it
+# WDOG_HW_RUNNING; CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y, OPEN_TIMEOUT=0),
+# so leaving it off adds no reset-loop risk. Enable it after the box has
+# booted reliably and survived a RAID resync.
 
 PIDFILE=/run/watchdog.pid
 
 start() {
+	[ -e /srv/.nas-config/watchdog.enable ] || { echo 'watchdog: not enabled (touch /srv/.nas-config/watchdog.enable)'; return 0; }
 	[ -c /dev/watchdog ] || { echo 'watchdog: no /dev/watchdog'; return 0; }
 	printf 'Starting watchdog: '
 	start-stop-daemon -S -b -m -p "$PIDFILE" -x /sbin/watchdog -- \

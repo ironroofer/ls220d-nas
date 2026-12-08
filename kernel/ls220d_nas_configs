@@ -123,7 +123,23 @@ CONFIG_POWER_RESET_RESTART=y
 # CONFIG_MTD_SPI_NOR is not set
 # CONFIG_MTD_NAND is not set
 # CONFIG_MTD_NAND_MARVELL is not set
+# IT (issue #14): /dev/mem without STRICT_DEVMEM would let root drive the
+# SPI controller registers directly and rewrite the flash even with MTD
+# off. The SPI flash is the only device on spi0, so drop the controller
+# driver too. scripts/check-kernel-config.sh enforces all of this.
+# CONFIG_DEVMEM is not set
+# CONFIG_SPI_ORION is not set
+# CONFIG_SPI_SPIDEV is not set
 # CONFIG_RTC_DRV_RS5C372 is not set
+# IT (issue #27, Gemini review): nothing in this image loads a module, so no
+# loader at all: a module could otherwise add a flash/SPI driver at runtime.
+# Options that mvebu_v7 builds as =m would be promoted to =y once MODULES is
+# off, so the two that are not needed are dropped explicitly (UDF, OMAP RNG).
+# CONFIG_MODULES is not set
+# CONFIG_UDF_FS is not set
+# CONFIG_HW_RANDOM_OMAP is not set
+# CONFIG_DEVPORT is not set
+# CONFIG_KEXEC is not set
 
 CONFIG_INOTIFY_USER=y
 CONFIG_FHANDLE=y

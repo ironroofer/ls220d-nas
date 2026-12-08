@@ -51,8 +51,10 @@ chmod 755 \
 	"$TARGET_DIR/usr/share/nas/www/status.json" \
 	"$TARGET_DIR"/etc/init.d/S*
 
+# /boot must exist in the image: root is read-only, so nas-boot cannot
+# create the mount point at runtime (found in the QEMU update test, #21).
 mkdir -p "$TARGET_DIR/var/lib/samba/private" "$TARGET_DIR/var/log/samba" \
-	"$TARGET_DIR/run/samba" "$TARGET_DIR/srv"
+	"$TARGET_DIR/run/samba" "$TARGET_DIR/srv" "$TARGET_DIR/boot"
 chmod 700 "$TARGET_DIR/var/lib/samba" "$TARGET_DIR/var/lib/samba/private"
 
 # IT: BusyBox init's package scripts would start a second syslogd/klogd;
@@ -61,6 +63,10 @@ rm -f "$TARGET_DIR/etc/init.d/S01syslogd" "$TARGET_DIR/etc/init.d/S02klogd" \
 	"$TARGET_DIR/etc/init.d/S50crond"  # no crontabs; saves a daemon
 
 # IT: brick-safety guard. Nothing may be able to write SPI/MTD/U-Boot env.
-"$board/../scripts/check-no-flash-writes.sh" "$TARGET_DIR"
+# Scans the whole target tree and asserts the FINAL kernel .config (issues
+# #11, #14). The initrd tree is scanned again in post-image.sh.
+set -- "$BUILD_DIR"/linux-[0-9]*/.config
+[ "$#" -eq 1 ] && [ -f "$1" ] || { echo "ls220d-nas: expected exactly one linux-*/.config in $BUILD_DIR" >&2; exit 1; }
+"$board/../scripts/check-no-flash-writes.sh" "$TARGET_DIR" "$1"
 
 exit 0
