@@ -1,0 +1,76 @@
+#!/bin/busybox sh
+# LS220D initrd /init, written for ls220d-nas (issue #19). Replaces the
+# upstream scripts/initrd_init inside initrd.buffalo; post-image.sh swaps it
+# in. The LS220D has no micon, no NAND root and no eMMC, so none of that.
+#
+# Root selection, each candidate mounted read-only and accepted only if it
+# has /sbin/init:
+#   1. sda2, then sdb2, whose filesystem UUID equals /UUID (baked in at build)
+#   2. any other device with that UUID (blkid -U)
+#   3. sda2, then sdb2, whatever their UUID (an older image; recovery only)
+# If nothing mounts: rescue shell on the console (needs the serial header),
+# repeated, never a kernel panic.
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev
+
+say() { echo "initrd: $*"; }
+want=$(cat /UUID 2>/dev/null)
+
+say "Press ENTER within 5 s for a rescue shell"
+FORCESHELL=0
+read -t 5 _ && FORCESHELL=1
+
+# SATA probing can lag the initramfs; wait up to ~10 s for disk 0 or 1.
+n=0
+while [ ! -b /dev/sda2 ] && [ ! -b /dev/sdb2 ] && [ $n -lt 10 ]; do
+	sleep 1
+	n=$((n + 1))
+done
+
+try_root() {
+	dev=$1
+	[ -b "$dev" ] || return 1
+	t=$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)
+	case $t in ext4|ext3|ext2) ;; *) return 1 ;; esac
+	mount -t "$t" -o ro "$dev" /mnt/root 2>/dev/null || { say "mount $dev failed"; return 1; }
+	if [ -x /mnt/root/sbin/init ]; then
+		say "root is $dev (UUID $(blkid -p -o value -s UUID "$dev" 2>/dev/null))"
+		return 0
+	fi
+	say "$dev has no /sbin/init"
+	umount /mnt/root 2>/dev/null
+	return 1
+}
+
+found=0
+if [ "$FORCESHELL" = 0 ]; then
+	for d in /dev/sda2 /dev/sdb2; do
+		[ -b "$d" ] || continue
+		[ "$(blkid -p -o value -s UUID "$d" 2>/dev/null)" = "$want" ] || continue
+		try_root "$d" && { found=1; break; }
+	done
+	if [ "$found" = 0 ] && [ -n "$want" ]; then
+		for d in $(blkid -U "$want" 2>/dev/null); do
+			try_root "$d" && { found=1; break; }
+		done
+	fi
+	if [ "$found" = 0 ]; then
+		say "no usable root with UUID $want; trying any root partition"
+		for d in /dev/sda2 /dev/sdb2; do
+			try_root "$d" && { found=1; say "WARNING: booting a root that does not match this initrd"; break; }
+		done
+	fi
+fi
+
+while [ "$found" = 0 ]; do
+	say "rescue shell: mount a root on /mnt/root (ro), then type exit"
+	getty -n -l /bin/sh -t 300 -L console 0 vt100
+	[ -x /mnt/root/sbin/init ] && found=1
+done
+
+umount /dev /proc /sys 2>/dev/null
+mount -t devtmpfs none /mnt/root/dev
+exec switch_root /mnt/root /sbin/init

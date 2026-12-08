@@ -6,9 +6,11 @@ fragment, rootfs overlay, and image scripts. It does not modify
 `Buildroot_for_Buffalo/`.
 
 > **Status (IT, 2026-12-08):** first draft by Grok Build, reviewed and
-> corrected by IT, then built on Linux. **Never flashed.** See
-> *Review changes* and *Flash-safety plan* at the end before anyone puts
-> this on hardware.
+> corrected by IT, then built on Linux. Second pass (branch `review-fixes`)
+> folds in the free ChatGPT and Claude reviews (issues #2-#24). **Never
+> flashed.** Read *Flash-safety plan* first: step one is a mandatory
+> spare-disk boot test, because nobody has yet shown that the stock U-Boot
+> reads this partition layout.
 
 Place this directory next to `scripts/` inside `Buildroot_for_Buffalo`, extract
 `buildroot-2025.08.1` beside it, and build from that extracted tree. Paths in
@@ -39,26 +41,32 @@ project helpers in `scripts/functions.sh` (`mdadm_setup`, `network_setup`,
 call those helpers. The cost is that we own `inittab` and the `S*` scripts.
 Device nodes come from devtmpfs. Drivers the initrd needs are built-in.
 
-**Root is read-only ext4, not squashfs.** The project's `initrd_init` (not
-modified) finds the root by the UUID baked into the initrd from `rootfs.ext2`,
-then `mount -o ro` and `switch_root`. A squashfs has no such UUID.
+**Root is read-only ext4, not squashfs.** The initrd's `/init` is this
+tree's `board/initrd-init` (it replaces upstream `initrd_init`, issue #19).
+It finds the root by the UUID baked into the initrd from `rootfs.ext2`,
+tries `sda2` then `sdb2`, accepts a candidate only if it mounts read-only
+and has `/sbin/init`, falls back to any root partition, and opens a rescue
+shell (serial) instead of panicking if nothing mounts. Then `switch_root`. A squashfs has no such UUID.
 `BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW` is unset, and `inittab` does not
 remount `/`. `/run`, `/tmp`, and `/var` are tmpfs, created by `nas-boot`
 before `rcS`. They are not in `fstab`: a later `mount -a` of tmpfs on `/var`
 would hide the Samba bind mount.
 
-**Root is not RAID.** `initrd_init` runs `mdadm --assemble --scan` with no
-config, which does nothing. Metadata 1.0 or 0.90 would expose the ext4
+**Root is not RAID.** The initrd does not assemble md at all. Metadata 1.0 or 0.90 would expose the ext4
 superblock on a raw member, and `blkid -U` would mount one disk and skip the
 array. So each disk's partition 2 is a plain ext4 copy of `rootfs.ext2` (same
-UUID, label `BRROOT`). The initrd mounts one of them read-only.
+UUID, label `BRROOT`). The initrd mounts one of them read-only. (Upstream
+`initrd_init`'s last-resort `PARTLABEL=BRROOT` lookup returns both disks at
+once and ends in a kernel panic; that is why this tree has its own init.)
 `BR2_PACKAGE_UTIL_LINUX_BINARIES` is set so that `blkid -U` in the initrd is
 util-linux. BusyBox `blkid` does not take `-U`.
 
 **Boot is not RAID either.** Stock U-Boot 2011.12 does `ext2load ide 0:1`.
 It does not understand md, and it only tries disk 0 partition 1. Partition 1
 on both disks is a small ext3 with the same `uImage.buffalo` and
-`initrd.buffalo`. `nas-update` writes both. A dead disk 0 does not fail over
+`initrd.buffalo`. `nas-update` writes both. `/boot` is mounted
+**read-only** (U-Boot does not replay an ext3 journal); `nas-update`
+remounts it rw only while it writes. A dead disk 0 does not fail over
 to disk 1; swap the disks or use U-Boot recovery.
 
 **Data and swap are RAID1, metadata 1.2.** `nas-boot` runs
@@ -112,9 +120,17 @@ does not build against musl.
 writes the gpio-fan cooling state. The device tree speed map is 0 / 1850 /
 2600 / 3500 RPM at `cur_state` 0 / 1 / 2 / 3, so state 0 is off. The loop
 starts at state 1 and never goes below 1 (IT change: the fan is never
-stopped, because nothing else cools the SoC). The power button is
-`KEY_ESC` on `gpio-keys`; triggerhappy runs as root on that input node only
-and calls `poweroff`. The function button does nothing. The device tree's
+stopped, because nothing else cools the SoC). The power slide
+switch is `KEY_ESC` on `gpio-keys`. **Its shutdown trigger ships disabled**
+(`triggers.d/power.conf.disabled`, issue #15): which switch position sends
+value 1 is unverified, and wrong polarity would power the box off at boot.
+(The first draft's file was named `power`; triggerhappy only reads `*.conf`,
+so it never fired anyway.) `S10triggerhappy` does not start `thd` until a
+`*.conf` exists. To enable it, capture the real events first
+(`hexdump -C /dev/input/eventN` while moving the switch both ways), then
+rename the file to `power.conf`. The function button does nothing.
+The fan loop reads SMART attribute 194, falls back to 190, and runs at least
+state 2 if an awake disk gives no reading. The device tree's
 `restart-poweroff` node means `poweroff` restarts the SoC into U-Boot. There
 is no micon to cut the supply. Clean shutdown here means sync, stop writers,
 unmount, then that restart.
@@ -127,14 +143,27 @@ hostname, uptime, load, memory, `/srv` usage, md state, per-disk SMART health
 and temperature, whether `smbd` / `avahi-daemon` / `sshd` are running, and
 the last alert. It has no write actions.
 
-**Watchdog.** `orion_wdt` plus BusyBox `watchdog -T 60 -t 10`. The 5-second
-`BR2_PACKAGE_BUSYBOX_WATCHDOG` period is not used. If U-Boot left the
-watchdog armed and the kernel is slow to open it, the box can reset in a
-loop. The init script starts the daemon only when `/dev/watchdog` exists.
+**Watchdog (issue #16).** `orion_wdt` plus BusyBox `watchdog -T 60 -t 10`,
+**opt-in**: `S15watchdog` starts the daemon only if
+`/srv/.nas-config/watchdog.enable` exists. Early-boot risk: if U-Boot leaves
+the watchdog armed, the box must be fed during the initrd, `fsck` and md
+assembly, before any userspace daemon runs. The kernel covers that window:
+`orion_wdt` probe marks a bootloader-armed watchdog `WDOG_HW_RUNNING`, and
+`CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y` with `CONFIG_WATCHDOG_OPEN_TIMEOUT=0`
+makes the watchdog core ping it until userspace opens `/dev/watchdog`
+(both enforced by `scripts/check-kernel-config.sh`). Residual, untested risk:
+a U-Boot timeout shorter than the time from kernel start to `orion_wdt`
+probe. Enable the daemon only after several clean boots and a RAID resync.
 
-**Image hook.** `board/post-image.sh` sources `../scripts/functions.sh` and
-calls `gen_appended_uImage`, `generate_initrd_uboot`, `bootfs_dtb_copy`, and
-`create_image`. It does not call `common_finish` (that copies
+**Image hook.** `board/post-image.sh` (`set -eu`) checks the upstream pin,
+sources `../scripts/functions.sh`, swaps `board/initrd-init` into upstream
+`generate_initrd`, and calls `gen_appended_uImage`, `generate_initrd_uboot`,
+`bootfs_dtb_copy`, and `create_image`. The upstream helpers are not
+`set -e` clean, so they run with `-e` off and their outputs are checked
+afterwards by `scripts/check-images.sh` (U-Boot header magic, header and data
+CRC, type, load/entry `0x8000`; initrd `/UUID` equals the `rootfs.ext2`
+UUID; initrd `/init` is ours) and `check-no-flash-writes.sh` on the initrd
+tree. Any failure fails the build. It does not call `common_finish` (that copies
 `~/buildroot_keep` and Debian imports). Do not set
 `BR2_ROOTFS_PRE_BUILD_SCRIPT` to `common_prebuild.sh`. The kernel fragment
 sets `CONFIG_LOCALVERSION="-armada370"` so `functions.sh` picks
@@ -191,11 +220,16 @@ Boot ext3 must be readable by U-Boot 2011.12. A current `mkfs.ext3` may turn
 on `metadata_csum`, `64bit`, `orphan_file`, or `extents`. Use the `mke2fs`
 line in the install section.
 
-Stock U-Boot on this unit is old enough that a pure GPT might not show up as
-`ide 0:1`. The same author's Debian installer uses GPT, but if `ext2load`
-fails, add a hybrid MBR that exposes partition 1
-(`sgdisk --hybrid 1 /dev/sdX`) and test `ext2load` again. This image was not
-booted here.
+**Unverified, brick-gating (issues #9, #10):** nobody has shown that this
+unit's stock U-Boot resolves `ide 0:1` on a pure-GPT disk, or that its
+`ext2load` reads this ext3 (block size 4096, 128-byte inodes, journal). Linux
+reading the disk proves nothing about U-Boot. The Debian_on_Buffalo
+installer uses GPT on these units, and upstream `create_image` only adds a
+hybrid MBR for other SoC families, which suggests GPT works; that is
+inference. The mandatory spare-disk test in *Flash-safety plan* settles it
+before any production disk is touched. If `ext2load` fails there, try a
+hybrid MBR exposing partition 1 (`sgdisk --hybrid 1 /dev/sdX`) on the
+**spare** disk and test again; record the result here.
 
 `/srv/.nas-config` holds what must survive a reflash:
 
@@ -241,17 +275,50 @@ Useful outputs in `output/images/`:
 - `rootfs.ext2` — the read-only root
 - `disk.img` — ignore for a real install
 
-Kernel options that upstream later renames are dropped with a warning at
-`olddefconfig`. The ones most likely to move are `CONFIG_SENSORS_GPIO_FAN`,
-`CONFIG_POWER_RESET_RESTART`, `CONFIG_EXT4_FS_SECURITY`, and
-`CONFIG_THERMAL_HWMON`. Check `output/build/linux-*/.config` if the fan,
-watchdog reset, or thermal zone is missing.
+**Upstream pin (issue #24).** This tree was reviewed against
+Buildroot_for_Buffalo commit `9ce7481640dfc0b54b20c504d389562fd79b2385`
+(`git checkout 9ce7481640dfc0b54b20c504d389562fd79b2385`).
+`scripts/check-upstream-pin.sh` fails the build if the checkout is another
+commit, has local changes under `scripts/ custom/ kernel/ patches/`, or if
+`scripts/functions.sh` / `custom/armhf_shim` do not match their pinned
+SHA256. `LS220D_ALLOW_UNPINNED=1` overrides it for a deliberate, re-reviewed
+bump.
+
+**Build acceptance checks (fatal):**
+
+- `scripts/check-kernel-config.sh` on the final `output/build/linux-*/.config`
+  (after `olddefconfig`): every required symbol `=y` (SATA_MV, AHCI_MVEBU,
+  MVNETA, MARVELL_PHY, EXT4_FS, BLK_DEV_MD, MD_RAID1, DEVTMPFS,
+  ORION_WATCHDOG, WATCHDOG_HANDLE_BOOT_ENABLED, SENSORS_GPIO_FAN, LEDS_GPIO,
+  KEYBOARD_GPIO, ARM_APPENDED_DTB, ARM_ATAG_DTB_COMPAT, MACH_ARMADA_370,
+  EFI/MSDOS partitions, ...), `# CONFIG_MTD is not set`, and MTD_SPI_NOR,
+  MTD_NAND*, MTD_UBI, SPI_SPIDEV, SPI_ORION, DEVMEM all off.
+- `scripts/check-no-flash-writes.sh`: whole target tree and the initrd tree.
+- `scripts/check-images.sh`: see *Image hook*.
 
 ## First install
 
 Do this from the Debian installer or a rescue shell on the LS220D, with both
-disks visible and **no array you still need**. Replace `sda`/`sdb` if the
-names differ. This destroys the disks.
+disks visible and **no array you still need**. This destroys the disks.
+
+**Identify the disks by serial first (issue #17).** Device names are not
+bay numbers and can change between boots.
+
+```sh
+lsblk -d -o NAME,MODEL,SERIAL,SIZE      # write down which serial is in which bay
+cat /proc/mdstat                         # stop anything assembled on these disks:
+# mdadm --stop /dev/mdX   (for each array listed; unmount first)
+SERIAL_A=WD-XXXXXXXXXXXX                 # type the serial you expect in bay 1
+SERIAL_B=WD-YYYYYYYYYYYY                 # and in bay 2
+A=$(readlink -f /dev/disk/by-id/ata-*"$SERIAL_A" | grep -v part)
+B=$(readlink -f /dev/disk/by-id/ata-*"$SERIAL_B" | grep -v part)
+echo "bay1=$A bay2=$B"
+[ "$A" = /dev/sda ] && [ "$B" = /dev/sdb ] || { echo 'STOP: serials do not match sda/sdb'; exit 1; }
+grep -qE '^(sda|sdb)' /proc/mdstat && { echo 'STOP: an array is still using these disks'; exit 1; }
+grep -qE '^/dev/sd[ab]' /proc/mounts && { echo 'STOP: something on these disks is mounted'; exit 1; }
+```
+
+Only continue if all three checks passed.
 
 ```sh
 sgdisk --zap-all /dev/sda
@@ -269,8 +336,8 @@ sgdisk -a 2048 \
   -n 4:0:0       -t 4:FD00 -c 4:BRDATA \
   /dev/sdb
 
-mke2fs -t ext3 -L BRBOOT -O none,has_journal,filetype,sparse_super /dev/sda1
-mke2fs -t ext3 -L BRBOOT -O none,has_journal,filetype,sparse_super /dev/sdb1
+mke2fs -t ext3 -L BRBOOT -b 4096 -I 128 -O none,has_journal,filetype,sparse_super /dev/sda1
+mke2fs -t ext3 -L BRBOOT -b 4096 -I 128 -O none,has_journal,filetype,sparse_super /dev/sdb1
 
 dd if=rootfs.ext2 of=/dev/sda2 bs=4M
 dd if=rootfs.ext2 of=/dev/sdb2 bs=4M
@@ -327,55 +394,68 @@ Logs also go to `/srv/.nas-config/logs/alert.log` and `/run/nas/last-alert`.
 
 There is no package manager. Bump Buildroot, Samba, or OpenSSL by editing
 the defconfig (or moving to a newer Buildroot you have re-checked symbol by
-symbol), rebuilding, and copying the three new files to the NAS:
+symbol), rebuilding, and copying the three new files **and the build's
+`SHA256SUMS`** to the NAS:
 
 ```sh
-scp uImage.buffalo initrd.buffalo rootfs.ext2 root@ls220d:/srv/.nas-images/incoming/
+scp uImage.buffalo initrd.buffalo rootfs.ext2 SHA256SUMS root@ls220d:/srv/.nas-images/incoming/
 ssh root@ls220d nas-update
 ssh root@ls220d reboot
 ```
 
-`nas-update` with no arguments:
+`nas-update` with no arguments (issues #2-#6, #18, #20). Each step must pass
+before the next starts; nothing on the boot partitions changes until the new
+root is written and verified:
 
-1. Copies the current `uImage.buffalo` and `initrd.buffalo` to `*.prev` on
-   both boot partitions.
-2. Installs the new boot files on both.
-3. `dd`s `rootfs.ext2` onto the root partition that is **not** mounted
-   (`sdb2` when `/` is `sda2`, and the reverse).
-4. Leaves the running root untouched.
+1. **Preflight.** Both disks and both boot partitions present (`-b`), no
+   update already pending, `SHA256SUMS` verified, both U-Boot headers sane
+   (magic, payload length), the incoming initrd's `/UUID` equals the
+   `rootfs.ext2` UUID and differs from the running root, and on every boot
+   partition either `initrd.buffalo` or `initrd.buffalo.prev` points at the
+   running root.
+2. **Write the inactive root** (`sdb2` when `/` is `sda2`, and the reverse):
+   first 4 MiB zeroed, the rest written, the first 4 MiB (superblock) written
+   last. An interrupted write leaves a partition with no UUID that no initrd
+   will pick; the boot files still point at the untouched running root.
+3. **Verify it:** drop caches, `cmp -n` against the image, `fsck.ext4 -n -f`,
+   UUID check.
+4. **Swap boot files** on `sdb1`, then `sda1` (U-Boot reads `sda1`): the
+   running system's files become `*.prev` (only if they really point at the
+   running root), the new files go to `*.new`, `sync`, `cmp`, then `mv` over
+   the live names (atomic rename on ext3), `sync`. A cut between the two
+   renames leaves one new and one old file; the old initrd finds the old
+   root, the new initrd finds the verified new root.
+5. **Record** `STATE=staged` and a generation number in `nas-update.state` on
+   both boot partitions (not on `/srv`, which can be degraded or read-only).
 
-The new initrd contains the new root UUID, so the next boot mounts the
-updated partition. When that boot is good:
+Reboot. The new initrd mounts the new root. When that boot is good:
 
 ```sh
 nas-update --commit
 ```
 
-That copies the running root onto the other disk. Until you do this, the
-old root is still the partition you did not overwrite.
+`--commit` refuses unless you are running the staged image and every boot
+partition's initrd points at the running root. It copies the running root
+onto the other disk (superblock last), verifies it with `cmp` after dropping
+caches, checks the UUID, and records `STATE=committed`.
 
-Rollback, **before** `--commit`:
+Rollback, **before** `--commit` (from the old system before rebooting, or
+from the new one):
 
 ```sh
 nas-update --rollback
 reboot
 ```
 
-`--rollback` restores `*.prev` on both boot partitions. The old initrd's UUID
-is still on the disk that was not overwritten, so it mounts the old root.
-It does not `dd` over the running root.
+`--rollback` refuses if the recorded generation is committed, or if the UUID
+in `initrd.buffalo.prev` is not on either root partition. Otherwise it
+restores `*.prev` the same safe way and records `STATE=rolledback`.
 
-After `--commit`, both root partitions have the new UUID. Restoring the old
-boot files then points the old initrd at a UUID that no longer exists, and
-the initrd drops to its recovery shell. Keep the previous `rootfs.ext2` on
-`/srv/.nas-images/` if you want a manual way back, and only `--commit` after
-you have logged in and checked the array, SMART, and a share.
+`nas-update --status` prints the running root, both roots' UUIDs, which root
+each boot partition's initrd and `.prev` point at, and the state file.
 
-`nas-update` refuses to run unless `/` is `/dev/sda2` or `/dev/sdb2`. It
-mounts boot partitions on `/tmp` because `/mnt` is on the read-only root.
-`blockdev` is not in the util-linux binaries this defconfig installs, so the
-size check is skipped when that command is missing. Keep partition 2 larger
-than the image (768 MiB vs 256 MiB).
+After `--commit` the previous root is gone. Keep the previous build's files
+off the NAS if you want a way back; stage them like a new update.
 
 Last resort, if both boot partitions are unreadable: interrupt U-Boot and
 use its TFTP boot, or Buffalo LSUpdater stock recovery. Do not depend on
@@ -397,17 +477,24 @@ the first boot.
 
 ## Known risks
 
-- Pure GPT versus U-Boot 2011.12 is untested on this hardware. Hybrid MBR
-  for partition 1 is the fallback.
+- Pure GPT and the boot ext3 versus U-Boot 2011.12 are untested on this
+  hardware (issues #9, #10). The spare-disk test is mandatory step one.
+- Power switch trigger ships disabled (#15); watchdog daemon is opt-in
+  (#16). Both need hardware measurement before they are turned on.
+- The interrupted-update guarantees of `nas-update` were exercised in QEMU
+  with simulated cuts, not with real power loss on SATA disks.
 - Disk 0 is the only boot device U-Boot tries. RAID1 covers `/srv` and
   swap, not boot or root, until you physically swap disks or copy files.
-- Duplicate root UUIDs are intentional. `blkid -U` returns one of them.
-  After a partial update only one partition has the new UUID; that is what
-  makes rollback work. After `--commit` it no longer does.
+- Duplicate root UUIDs are intentional after `--commit`. The initrd prefers
+  `sda2`, then `sdb2`, and moves on if a candidate does not mount. Partial
+  copies never carry a UUID (superblock written last).
 - `poweroff` may reboot into U-Boot (`restart-poweroff`), not remove mains.
 - Fan minimum is state 1 (~1850 rpm); it is never switched off.
-- HDD LED mapping assumes `sda` is bay 1 and `sdb` is bay 2, and the
-  degraded-member pattern in `mdstat` is a guess.
+- HDD LED mapping assumes `sda` is bay 1 and `sdb` is bay 2. A failed
+  member (`sda4[0](F)` in `mdstat`) lights that bay's red LED (#23).
+- `/srv` is mounted read-only (and `status.json` shows `srv_mode`/
+  `srv_degraded`, power LED red) if `fsck -p` cannot repair it (#7). Only an
+  md RAID1 device labelled `BRDATA` is used; swap only on md (#8).
 - `smartd` uses `-n standby`, so a scheduled test does not spin a sleeping
   disk. Short test Sunday 02:00, long test on the 1st at 03:00.
 - `mdadm --monitor --pid-file` and `thd --daemon --triggers --socket
@@ -456,24 +543,35 @@ gate: do not move to the next one until the previous one passed.
 
 ### Staged test (no risk to the current disks)
 
-1. **QEMU** (done on the build host, see *Review changes*): userspace boots,
-   smbd/avahi/sshd start, idle RAM measured.
-2. **Spare disk, bay 1 only.** Power off, remove both production disks and
-   label them by bay. Put a spare SATA disk (any size >= 4 GB) in bay 1.
+0. **QEMU** (done on the build host, see *Review changes*): userspace boots,
+   smbd/avahi/sshd start, idle RAM measured, `nas-update` ordering and
+   interrupted writes simulated.
+1. **MANDATORY FIRST HARDWARE STEP: spare disk, bay 1 only (issues #9,
+   #10).** This is the only test of whether stock U-Boot reads a GPT disk
+   and this ext3 at all. Power off, remove both production disks and label
+   them by bay. Put a spare SATA disk (any size >= 4 GB) in bay 1.
    On a PC, partition it as in *Partition layout* (single disk: skip the
-   mdadm steps or create degraded arrays with `missing`), write
-   `rootfs.ext2` to p2 and copy `uImage.buffalo` + `initrd.buffalo` to p1.
-   Boot. Expected: power LED white, DHCP lease, SSH by key, `status.json`
+   mdadm steps or create degraded arrays with `missing`), make the boot ext3
+   with the exact `mke2fs` line from *First install*, write `rootfs.ext2` to
+   p2 and copy `uImage.buffalo` + `initrd.buffalo` to p1. Boot with the
+   serial adapter attached if at all possible and watch U-Boot's
+   `ext2load` load **both** files. If it fails: retry with a hybrid MBR on
+   the same spare disk; if that fails too, stop. Record what worked in
+   *Partition layout* before going further. Expected: power LED white, DHCP lease, SSH by key, `status.json`
    answers. If it does not come up within 5 minutes, power off, put the
    production disks back, and it boots as before (U-Boot was not touched).
    A USB-TTL serial adapter on the board's UART header (3.3 V, 115200 8N1)
    makes this step much easier to debug; strongly recommended.
-3. **Spare disks, both bays.** Repeat with two spare disks and the full
+2. **Spare disks, both bays.** Repeat with two spare disks and the full
    RAID1 layout. Pull one disk while running: LED and `status.json` must
    show degraded and `nas-alert` must fire. Re-add and watch the resync.
-4. Exercise `nas-update` and `nas-update --rollback` on the spare disks,
+3. Exercise `nas-update`, `--rollback` and `--commit` on the spare disks,
+   including pulling power during the root write and during the boot-file
+   swap,
    including a deliberately broken kernel (e.g. truncated `uImage.buffalo`)
    to prove the pull-disk recovery path.
+4. Capture the power-switch events and decide on `power.conf`; enable the
+   watchdog daemon after several clean boots and one RAID resync.
 5. Only then decide whether to move production disks to this firmware.
 
 ### Recovery paths, from least to most effort
@@ -525,6 +623,34 @@ changed the following:
 - `uImage.buffalo` 3.36 MB (shim + zImage 3.2 MB + LS220D DTB),
   `initrd.buffalo` 2.08 MB, `rootfs.ext2` 256 MiB image with ~65 MB used.
 
+## Review changes, round 2 (IT, 2026-12-08, branch `review-fixes`)
+
+Inputs: a free ChatGPT review and a Claude review (Bill ran it), both of
+`e6db81f`. IT checked every finding against the files; the valid ones are
+issues #2-#24. Fixes:
+
+| Issue | Change |
+| --- | --- |
+| #2, #3, #4, #18, #20 | `nas-update` rewritten: `set -eu`, lock, preflight (both disks `-b`, nothing pending, `SHA256SUMS`, header magic/length, initrd `/UUID` == rootfs UUID), root written superblock-last and verified (`cmp -n` after `drop_caches`, `fsck -n -f`, UUID) **before** any boot file changes; boot files swapped via `*.new` + `cmp` + rename; `.prev` refreshed only from files that boot the running root |
+| #5, #6 | `--commit` requires the staged image to be running and all boot files to point at it; copy superblock-last + `cmp`; `--rollback` refused when the recorded generation is committed or the `.prev` root UUID is on no disk. State lives on the boot partitions |
+| #7, #8 | `nas-boot`: `/srv` rw only if `fsck -p` exits < 4, else read-only + `/run/nas/srv-degraded` + alert (shown in `status.json`, power LED red); `/srv` only from an md RAID1; swap only on md |
+| #21 | `/boot` mounted read-only from sda1/sdb1 by label; `nas-update` remounts rw only while writing. Also: `/boot` did not exist in the read-only image, so it was never mounted at all (found by the QEMU update test); post-build now creates it |
+| #19 | Own initrd `/init` (`board/initrd-init`): per-candidate mount + `/sbin/init` check, sda2 then sdb2, fallback to any root, rescue shell instead of kernel panic |
+| #11, #12, #13 | `scripts/check-kernel-config.sh`, `scripts/check-images.sh`; `post-image.sh` `set -eu` with explicit output checks |
+| #14 | Guard scans the whole target and initrd trees and BusyBox applets; kernel `CONFIG_DEVMEM` and `CONFIG_SPI_ORION` off (with `/dev/mem` root could drive the SPI controller), BusyBox `devmem` off |
+| #15, #16 | Power-switch trigger disabled (`power.conf.disabled`; the old `power` file was never loaded by triggerhappy); watchdog daemon opt-in; both documented |
+| #9, #10, #17 | Mandatory spare-disk U-Boot test as step one; `mke2fs -b 4096 -I 128`; serial-number checks before `sgdisk --zap-all` |
+| #22, #23 | Fan reads SMART 194 then 190, ignores non-fatal `smartctl` exit bits, forces state 2 for an awake disk with no reading; failed md member `sdX4[n](F)` lights its bay LED |
+| #24 | Upstream pinned to 9ce7481 (`scripts/check-upstream-pin.sh`, plus SHA256 of `functions.sh` and `armhf_shim`) |
+| (IT) | `/etc/e2fsck.conf` `broken_system_clock = true`: no RTC, so before NTP every superblock time is "in the future" and `nas-update`'s `fsck -n` would refuse a good image |
+
+### QEMU update test (`test/qemu/update_test.py`)
+
+Two virtio-scsi disks show up as `sda`/`sdb`, partitioned like the real
+install (smaller). Every boot loads `initrd.buffalo` **from sda1 of the disk
+image**, as U-Boot would. Power cuts are QEMU being killed mid-operation.
+Output of the last run: `test/qemu/results/update-test.txt`.
+
 ### QEMU userspace test (`test/qemu/run_test.py`)
 
 The Armada 370 kernel cannot run in QEMU, so the test boots the **real
@@ -544,10 +670,13 @@ copy of the image (a console shell and a throwaway SSH key).
   (`sshd -T`: passwordauthentication no, authenticationmethods publickey).
 - Failing one RAID member: `nas-alert` fired from `mdadm --monitor`,
   `status.json` reported `degraded` and the alert text.
-- **Idle RAM: ~22.9 MB used** (`free`, excluding 37 MB page cache) of
+- **Idle RAM: ~22.4 MB used** (round-2 build; was 22.9 MB) (`free`, excluding 37 MB page cache) of
   232 MB, all services up after 2 minutes idle. `smbd` ~11 MB RSS + two
   ~4.5 MB helpers. Kernel-side numbers on the real board will differ a bit.
 
 Not covered by QEMU (needs hardware or serial): U-Boot loading the uImage,
-the armhf shim and appended DTB, SATA/mvneta drivers, fan/LED/button GPIOs,
-`orion_wdt`, real SMART data.
+U-Boot reading GPT and the boot ext3, the armhf shim and appended DTB,
+SATA/mvneta drivers, fan/LED/switch GPIOs and switch polarity, `orion_wdt`
+and any U-Boot-armed watchdog, real SMART data, real power loss on SATA
+disks. (The QEMU test kernel is multi_v7 with MTD, so `/dev/mtd0` appears
+there; the image kernel has no MTD.)

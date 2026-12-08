@@ -16,6 +16,8 @@ find_gpio_keys() {
 }
 
 start() {
+	# Nothing to do until a trigger is enabled (see triggers.d/*.disabled).
+	ls "$TRIGGERS"/*.conf >/dev/null 2>&1 || { echo 'triggerhappy: no triggers enabled'; return 0; }
 	dev=$(find_gpio_keys) || { echo 'triggerhappy: no gpio-keys device'; return 0; }
 	printf 'Starting triggerhappy: '
 	start-stop-daemon -S -p "$PIDFILE" -x /usr/sbin/thd -- \

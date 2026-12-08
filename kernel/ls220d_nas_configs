@@ -123,6 +123,13 @@ CONFIG_POWER_RESET_RESTART=y
 # CONFIG_MTD_SPI_NOR is not set
 # CONFIG_MTD_NAND is not set
 # CONFIG_MTD_NAND_MARVELL is not set
+# IT (issue #14): /dev/mem without STRICT_DEVMEM would let root drive the
+# SPI controller registers directly and rewrite the flash even with MTD
+# off. The SPI flash is the only device on spi0, so drop the controller
+# driver too. scripts/check-kernel-config.sh enforces all of this.
+# CONFIG_DEVMEM is not set
+# CONFIG_SPI_ORION is not set
+# CONFIG_SPI_SPIDEV is not set
 # CONFIG_RTC_DRV_RS5C372 is not set
 
 CONFIG_INOTIFY_USER=y
