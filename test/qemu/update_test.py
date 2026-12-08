@@ -84,19 +84,22 @@ def p2_uuid(disk):
 
 uA = make_root("A.ext2", "A")
 uB = make_root("B.ext2", "B", uuid=sh("uuidgen"))
+uC = make_root("C.ext2", "C", uuid=sh("uuidgen"))
 shutil.copy(os.path.join(IMG, "initrd.buffalo"), t("A.initrd"))        # the real build's initrd
 make_initrd(uB, t("B.initrd"))
+make_initrd(uC, t("C.initrd"))
 shutil.copy(os.path.join(IMG, "uImage.buffalo"), t("uImage.buffalo"))
-print(f"A={uA} B={uB}")
+print(f"A={uA} B={uB} C={uC}")
 
 # transfer disk: B set + SHA256SUMS, and a mismatched set (A's initrd with B's root)
-x = t("xfer"); shutil.rmtree(x, ignore_errors=True); os.makedirs(f"{x}/B"); os.makedirs(f"{x}/bad")
-for d, ini in (("B", "B.initrd"), ("bad", "A.initrd")):
+x = t("xfer"); shutil.rmtree(x, ignore_errors=True)
+for d, ini, root in (("B", "B.initrd", "B.ext2"), ("bad", "A.initrd", "B.ext2"), ("C", "C.initrd", "C.ext2")):
+    os.makedirs(f"{x}/{d}")
     shutil.copy(t("uImage.buffalo"), f"{x}/{d}/uImage.buffalo")
     shutil.copy(t(ini), f"{x}/{d}/initrd.buffalo")
-    shutil.copy(t("B.ext2"), f"{x}/{d}/rootfs.ext2")
+    shutil.copy(t(root), f"{x}/{d}/rootfs.ext2")
     sh(f"cd {x}/{d} && sha256sum uImage.buffalo initrd.buffalo rootfs.ext2 > SHA256SUMS")
-sh(f"rm -f {t('xfer.img')}; truncate -s 800M {t('xfer.img')}; mke2fs -q -t ext4 -d {x} {t('xfer.img')}")
+sh(f"rm -f {t('xfer.img')}; truncate -s 1100M {t('xfer.img')}; mke2fs -q -t ext4 -d {x} {t('xfer.img')}")
 
 shutil.copy(t("A.initrd"), t("initrd.buffalo"))
 bootfs([t("uImage.buffalo"), t("initrd.buffalo")], t("bootA.img"))
@@ -214,7 +217,24 @@ rc, o = run(p, "nas-update --commit")
 result("--commit completes and verifies", rc == 0 and "committed generation" in o, o.strip().splitlines()[-1])
 rc, o = run(p, "nas-update --rollback")
 result("--rollback after commit refused (recorded generation)", rc != 0 and "committed" in o, o.strip().splitlines()[-1])
+# Next generation (C) from a committed state, power cut between the two boot
+# partitions: sdb1 has C's files, sda1 still B's. --rollback must work.
+run(p, "mkdir -p /tmp/x && mount -o ro /dev/vda /tmp/x && rm -f /srv/.nas-images/incoming/*")
+p.sendline("cp /tmp/x/C/* /srv/.nas-images/incoming/ && nas-update")
+p.expect(r"boot files installed on \S+sdb", timeout=900)
+cut(p)
+p, dev, uuid, want = boot()
+result("cut between boot partitions: sda1 still boots B from sdb2", dev == "/dev/sdb2" and uuid == uB and want == uB, f"{dev} {uuid}")
+rc, o = run(p, "nas-update --status"); print(o)
+result("state recorded as staging before the boot-file swap", "STATE=staging" in o)
+rc, o = run(p, "nas-update --rollback")
+result("--rollback after a cut mid-swap (previous gen committed) accepted", rc == 0, o.strip().splitlines()[-1] if o.strip() else "")
+rc, o = run(p, "nas-update --status")
+result("after rollback both boot partitions point at B", o.count(f"initrd -> {uB}") == 2, o.strip().replace("\n", " | ")[-300:])
+rc, o = run(p, "nas-update --commit")
+result("--commit after rollback re-mirrors B onto sda2", rc == 0 and "committed generation" in o, o.strip().splitlines()[-1])
 off(p)
+result("sda2 is B again", p2_uuid("sda.img") == uB, repr(p2_uuid("sda.img")))
 # Damage sda2's copy (no /sbin/init, same UUID) to exercise the per-candidate fallback.
 sh(f"dd if={t('sda.img')} of={t('p2.img')} bs=1M skip={P2[0]} count={P2[1]} status=none")
 sh(f"debugfs -w -R 'unlink /sbin/init' {t('p2.img')}")

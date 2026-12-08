@@ -1,0 +1,84 @@
+A=6375e1ba-8d8c-4406-8e65-5c9106ea4b34 B=163ef061-7dee-4185-af25-ada562c3a493
+[PASS] boot1 initrd picks sda2 with the initrd's UUID /dev/sda2 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+[PASS] nas-boot: /srv on md (rw), /boot read-only # awk '$2=="/srv"||$2=="/boot"{print $1,$2,$4}' /proc/mounts; echo "__R$?__""__E | 3__" | /dev/md1 /srv rw,noatime,nodiratime | /dev/sda1 /boot ro,noatime
+[PASS] mismatched initrd/rootfs set refused before any write [   73.861278] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+# nas-update --status; echo "__R$?__""__E6__"
+[   74.462263] EXT4-fs (sdb1): mounting ext3 file system using the ext4 subsystem
+[   74.467767] EXT4-fs (sdb1): mounted filesystem 1a005211-4658-47a0-a541-e49e0fcda40c r/w with ordered data mode. Quota mode: disabled.
+[   74.468152] ext3 filesystem being mounted at /tmp/nas-update.sdb supports timestamps until 2038-01-19 (0x7fffffff)
+[   74.507456] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c r/w.
+nas-update: running root /dev/sda2 UUID 6375e1ba-8d8c-4406-8e65-5c9106ea4b34; other root /dev/sdb2 UUID 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+nas-update: /tmp/nas-update.sdb: initrd -> 6375e1ba-8d8c-4406-8e65-5c9106ea4b34, .prev -> none
+nas-update: /boot: initrd -> 6375e1ba-8d8c-4406-8e65-5c9106ea4b34, .prev -> none
+[   75.470368] EXT4-fs (sdb1): unmounting filesystem 1a005211-4658-47a0-a541-e49e0fcda40c.
+[   75.498600] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+
+[PASS] power cut during root write: sda1 still holds the old initrd 
+[PASS] power cut during root write: sdb2 carries no UUID (superblock not yet written) ''
+[PASS] after interrupted write the old root boots /dev/sda2 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+[PASS] nas-update completes with the clock at 1970 (write, verify, swap) [  126.688723] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+[PASS] second nas-update while pending refused (.prev protected) 
+[PASS] --commit before booting the staged image refused 
+# nas-update --status; echo "__R$?__""__E13__"
+[  129.146366] EXT4-fs (sdb1): mounting ext3 file system using the ext4 subsystem
+[  129.151980] EXT4-fs (sdb1): mounted filesystem 1a005211-4658-47a0-a541-e49e0fcda40c r/w with ordered data mode. Quota mode: disabled.
+[  129.191896] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c r/w.
+nas-update: running root /dev/sda2 UUID 6375e1ba-8d8c-4406-8e65-5c9106ea4b34; other root /dev/sdb2 UUID 163ef061-7dee-4185-af25-ada562c3a493
+nas-update: /tmp/nas-update.sdb: initrd -> 163ef061-7dee-4185-af25-ada562c3a493, .prev -> 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+    STATE=staged
+    NEW_UUID=163ef061-7dee-4185-af25-ada562c3a493
+    PREV_UUID=6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+    NEW_PART=sdb2
+    GEN=1
+    DATE=1970-01-02T00:01:08Z
+nas-update: /boot: initrd -> 163ef061-7dee-4185-af25-ada562c3a493, .prev -> 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+    STATE=staged
+    NEW_UUID=163ef061-7dee-4185-af25-ada562c3a493
+    PREV_UUID=6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+    NEW_PART=sdb2
+    GEN=1
+    DATE=1970-01-02T00:01:08Z
+[  131.083784] EXT4-fs (sdb1): unmounting filesystem 1a005211-4658-47a0-a541-e49e0fcda40c.
+[  131.112780] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+
+[PASS] sda1 initrd now points at B 
+[PASS] staged image boots from sdb2 /dev/sdb2 163ef061-7dee-4185-af25-ada562c3a493
+[PASS] --rollback before commit accepted [   61.447742] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+[PASS] after rollback the old root boots /dev/sda2 6375e1ba-8d8c-4406-8e65-5c9106ea4b34
+[PASS] restage after rollback [  120.647141] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+[PASS] restaged image boots 
+[PASS] power cut during commit copy: sda2 carries no UUID ''
+[PASS] after interrupted commit the initrd falls over to sdb2 /dev/sdb2 163ef061-7dee-4185-af25-ada562c3a493
+[PASS] --commit completes and verifies [   97.234972] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+[PASS] --rollback after commit refused (recorded generation) [   98.092082] EXT4-fs (sda1): re-mounted 1a005211-4658-47a0-a541-e49e0fcda40c ro.
+[PASS] same-UUID copy without /sbin/init on sda2 is skipped, sdb2 boots /dev/sdb2 163ef061-7dee-4185-af25-ada562c3a493
+[PASS] no usable root at all: initrd opens the rescue shell (no kernel panic) 
+[PASS] single disk (sda) boots /dev/sda2 163ef061-7dee-4185-af25-ada562c3a493
+[PASS] nas-update with sdb missing refused, nothing written to /dev nas-update: ERROR: /dev/sdb2 missing: both disks are required
+
+=== SUMMARY ===
+PASS  boot1 initrd picks sda2 with the initrd's UUID
+PASS  nas-boot: /srv on md (rw), /boot read-only
+PASS  mismatched initrd/rootfs set refused before any write
+PASS  power cut during root write: sda1 still holds the old initrd
+PASS  power cut during root write: sdb2 carries no UUID (superblock not yet written)
+PASS  after interrupted write the old root boots
+PASS  nas-update completes with the clock at 1970 (write, verify, swap)
+PASS  second nas-update while pending refused (.prev protected)
+PASS  --commit before booting the staged image refused
+PASS  sda1 initrd now points at B
+PASS  staged image boots from sdb2
+PASS  --rollback before commit accepted
+PASS  after rollback the old root boots
+PASS  restage after rollback
+PASS  restaged image boots
+PASS  power cut during commit copy: sda2 carries no UUID
+PASS  after interrupted commit the initrd falls over to sdb2
+PASS  --commit completes and verifies
+PASS  --rollback after commit refused (recorded generation)
+PASS  same-UUID copy without /sbin/init on sda2 is skipped, sdb2 boots
+PASS  no usable root at all: initrd opens the rescue shell (no kernel panic)
+PASS  single disk (sda) boots
+PASS  nas-update with sdb missing refused, nothing written to /dev
+23/23 passed
+EXIT=0

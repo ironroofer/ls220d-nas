@@ -419,13 +419,16 @@ root is written and verified:
    will pick; the boot files still point at the untouched running root.
 3. **Verify it:** drop caches, `cmp -n` against the image, `fsck.ext4 -n -f`,
    UUID check.
-4. **Swap boot files** on `sdb1`, then `sda1` (U-Boot reads `sda1`): the
+4. **Record** `STATE=staging` in `nas-update.state` on both boot partitions,
+   so `--rollback` is allowed if anything after this point fails or the power
+   is cut (even when the previous generation was committed).
+5. **Swap boot files** on `sdb1`, then `sda1` (U-Boot reads `sda1`): the
    running system's files become `*.prev` (only if they really point at the
    running root), the new files go to `*.new`, `sync`, `cmp`, then `mv` over
    the live names (atomic rename on ext3), `sync`. A cut between the two
    renames leaves one new and one old file; the old initrd finds the old
    root, the new initrd finds the verified new root.
-5. **Record** `STATE=staged` and a generation number in `nas-update.state` on
+6. **Record** `STATE=staged` and a generation number in `nas-update.state` on
    both boot partitions (not on `/srv`, which can be degraded or read-only).
 
 Reboot. The new initrd mounts the new root. When that boot is good:
@@ -447,9 +450,13 @@ nas-update --rollback
 reboot
 ```
 
-`--rollback` refuses if the recorded generation is committed, or if the UUID
-in `initrd.buffalo.prev` is not on either root partition. Otherwise it
-restores `*.prev` the same safe way and records `STATE=rolledback`.
+`--rollback` refuses if the recorded generation is committed, or if the
+recorded previous root UUID (which must match `initrd.buffalo.prev`) is not on
+either root partition. A boot partition whose live initrd already points at
+the previous root (a staging run cut before reaching it) is left alone.
+Otherwise it restores `*.prev` the same safe way and records
+`STATE=rolledback`. An interrupted staging run (`STATE=staging`) can be rerun
+from the old root; from the new root, `--commit` or `--rollback` first.
 
 `nas-update --status` prints the running root, both roots' UUIDs, which root
 each boot partition's initrd and `.prev` point at, and the state file.

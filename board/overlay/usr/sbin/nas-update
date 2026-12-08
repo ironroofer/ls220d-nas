@@ -15,11 +15,12 @@
 #      written, the first 4 MiB (superblock) written last. An interrupted write
 #      leaves a partition with no UUID, which no initrd will pick.
 #   3. verify it: drop caches, cmp against the image, fsck.ext4 -n -f, UUID.
-#   4. on each boot partition (sdb1 first, sda1 last; U-Boot reads sda1):
+#   4. record state "staging" (so --rollback works if anything below fails).
+#   5. on each boot partition (sdb1 first, sda1 last; U-Boot reads sda1):
 #      copy to *.new, sync, cmp, then rename over the live names, sync.
 #      rename is atomic on ext3. A cut between the two renames leaves one new
 #      and one old file; either pairing finds a valid root (old or new).
-#   5. record state "staged" with a generation number on every boot partition.
+#   6. record state "staged" with a generation number on every boot partition.
 #
 # State lives on the boot partitions (nas-update.state), not on /srv, so it
 # exists even when /srv is degraded or read-only.
@@ -243,6 +244,11 @@ do_stage() {
 	if [ "$st" = staged ]; then
 		die "an update is pending (state=staged, new UUID $(state_get NEW_UUID)); boot it and run --commit, or run --rollback first"
 	fi
+	# An interrupted staging run may be repeated, but only from the root it
+	# started on; from the new root that would overwrite the previous one.
+	if [ "$st" = staging ] && [ "$RUN_UUID" != "$(state_get PREV_UUID)" ]; then
+		die "an interrupted update is pending (state=staging); run --commit or --rollback first"
+	fi
 
 	# Integrity of the incoming set.
 	grep -E "  (uImage\.buffalo|initrd\.buffalo|rootfs\.ext2)\$" "$IN/SHA256SUMS" > "$WORK/sums" || true
@@ -281,6 +287,7 @@ do_stage() {
 	fsck.ext4 -n -f "/dev/$DST" >/dev/null 2>&1 || die "fsck of /dev/$DST failed; boot files NOT changed"
 	[ "$(fs_uuid "/dev/$DST")" = "$NEW_UUID" ] || die "/dev/$DST UUID is not $NEW_UUID; boot files NOT changed"
 	log "/dev/$DST verified (cmp, fsck, UUID $NEW_UUID)"
+	state_put staging "$NEW_UUID" "$RUN_UUID" "$DST" "$gen"
 
 	for mp in $BOOT_MPS; do
 		eval "b=\$BACKUP_$(echo "$mp" | tr -c 'a-zA-Z0-9\n' _)"
@@ -308,7 +315,7 @@ do_commit() {
 	common_preflight
 	st=$(state_get STATE)
 	want=$(state_get NEW_UUID)
-	if [ "$st" = staged ]; then
+	if [ "$st" = staged ] || [ "$st" = staging ]; then
 		[ "$RUN_UUID" = "$want" ] || die "not running the staged image (running $RUN_UUID, staged $want); reboot first or --rollback"
 	fi
 	boots_point_at "$RUN_UUID" || die "boot files do not point at the running root $RUN_UUID; refusing to overwrite /dev/$DST"
@@ -328,14 +335,27 @@ do_rollback() {
 	common_preflight
 	st=$(state_get STATE)
 	[ "$st" != committed ] || die "generation $(state_get GEN) is committed; the previous root was overwritten. Rollback refused."
+	rec=$(state_get PREV_UUID)
+	old=$rec
+	RESTORE=
 	for mp in $BOOT_MPS; do
+		# A staging run cut short can leave this partition untouched; skip it.
+		if [ -n "$rec" ] && [ "$(initrd_uuid "$mp/initrd.buffalo" || true)" = "$rec" ] \
+			&& [ ! -f "$mp/uImage.buffalo.new" ]; then
+			log "$mp already boots the previous root $rec"
+			continue
+		fi
 		[ -f "$mp/uImage.buffalo.prev" ] && [ -f "$mp/initrd.buffalo.prev" ] || die "$mp has no *.prev files"
-		old=$(initrd_uuid "$mp/initrd.buffalo.prev") || die "$mp: cannot read initrd.buffalo.prev"
-		rec=$(state_get PREV_UUID)
-		[ -z "$rec" ] || [ "$rec" = "$old" ] || die "$mp: .prev ($old) is not the recorded previous root ($rec)"
-		uuid_on_disk "$old" || die "previous root $old is not on either disk; rollback refused"
+		p=$(initrd_uuid "$mp/initrd.buffalo.prev") || die "$mp: cannot read initrd.buffalo.prev"
+		[ -z "$rec" ] || [ "$rec" = "$p" ] || die "$mp: .prev ($p) is not the recorded previous root ($rec)"
+		[ -n "$old" ] || old=$p
+		[ "$old" = "$p" ] || die "boot partitions disagree on the previous root ($old vs $p)"
+		RESTORE="$RESTORE $mp"
 	done
-	for mp in $BOOT_MPS; do
+	[ -n "$old" ] || die "no previous root recorded"
+	uuid_on_disk "$old" || die "previous root $old is not on either disk; rollback refused"
+	for mp in $RESTORE; do
+		rm -f "$mp/initrd.buffalo.new" "$mp/uImage.buffalo.new"
 		put "$mp/initrd.buffalo.prev" "$mp/initrd.buffalo" || die "$mp: restore failed"
 		put "$mp/uImage.buffalo.prev" "$mp/uImage.buffalo" || die "$mp: restore failed"
 		log "restored previous boot files on $mp"
