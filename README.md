@@ -684,7 +684,7 @@ issues #2-#24. Fixes:
 Two virtio-scsi disks show up as `sda`/`sdb`, partitioned like the real
 install (smaller). Every boot loads `initrd.buffalo` **from sda1 of the disk
 image**, as U-Boot would. Power cuts are QEMU being killed mid-operation.
-Output of the last run (29/29 passed): `test/qemu/results/update-test.txt`.
+Output of the last run (35/35 passed): `test/qemu/results/update-test.txt`.
 
 Cases: mismatched initrd/rootfs refused before any write; power cut during
 the root write (old root boots, new partition has no UUID); rerun completes
@@ -695,6 +695,18 @@ commit refused; power cut between the two boot partitions after a committed
 generation, then `--rollback`; a same-UUID copy without `/sbin/init`
 skipped; no usable root gives the rescue shell, not a panic; `nas-update`
 with one disk refused, nothing written to `/dev`.
+
+Gemini round additions: a second disk that appears 7 s into the initrd's wait
+(sdb hot-plugged; sda2 holds the old root) must still boot the staged root
+(`test/qemu/results/slow-disk-with-old-initrd-FAILS.txt` is the same case run
+against the previous initrd: it boots the old root, so the test does bite);
+a valid `SHA256SUMS` over a uImage with one flipped payload byte is refused
+(data CRC); `--commit` is refused with an orphaned `uImage.buffalo.new`
+(the state a cut between the two renames leaves), with different kernels on
+the two boot partitions, and with the same old kernel on both but a new
+initrd (recorded `KSHA`); `--rollback` removes an orphaned `*.new`; then
+`--commit` after rollback still works. The cut between the two renames is
+reproduced by writing that on-disk state, not by timing a kill.
 
 ### QEMU userspace test (`test/qemu/run_test.py`)
 

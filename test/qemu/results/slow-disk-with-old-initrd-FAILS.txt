@@ -1,0 +1,56 @@
+A=e7b3d417-39fd-4d60-9c4b-dce24c23140e B=e8c44f60-997c-4fce-9f2d-34eaba75bb86 C=12364ad5-cd0c-477e-9a1c-fe15ce25136a
+[PASS] boot1 initrd picks sda2 with the initrd's UUID /dev/sda2 e7b3d417-39fd-4d60-9c4b-dce24c23140e
+[PASS] nas-boot: /srv on md (rw), /boot read-only # awk '$2=="/srv"||$2=="/boot"{print $1,$2,$4}' /proc/mounts; echo "__R$?__""__E | 3__" | /dev/md1 /srv rw,noatime,nodiratime | /dev/sda1 /boot ro,noatime
+[PASS] mismatched initrd/rootfs set refused before any write [   87.295846] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 ro.
+[PASS] valid SHA256SUMS but corrupt uImage payload refused (data CRC) [   90.969413] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 ro.
+# nas-update --status; echo "__R$?__""__E7__"
+[   91.504223] EXT4-fs (sdb1): mounting ext3 file system using the ext4 subsystem
+[   91.509053] EXT4-fs (sdb1): mounted filesystem 3603a0f9-5a67-4c04-bfcd-8264bab39e80 r/w with ordered data mode. Quota mode: disabled.
+[   91.509430] ext3 filesystem being mounted at /tmp/nas-update.sdb supports timestamps until 2038-01-19 (0x7fffffff)
+[   91.546742] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 r/w.
+nas-update: running root /dev/sda2 UUID e7b3d417-39fd-4d60-9c4b-dce24c23140e; other root /dev/sdb2 UUID e7b3d417-39fd-4d60-9c4b-dce24c23140e
+nas-update: /tmp/nas-update.sdb: initrd -> e7b3d417-39fd-4d60-9c4b-dce24c23140e, .prev -> none
+nas-update: /tmp/nas-update.sdb: kernel sha256 9098c7aa54419ee8..., leftovers: none
+nas-update: /boot: initrd -> e7b3d417-39fd-4d60-9c4b-dce24c23140e, .prev -> none
+nas-update: /boot: kernel sha256 9098c7aa54419ee8..., leftovers: none
+[   93.100560] EXT4-fs (sdb1): unmounting filesystem 3603a0f9-5a67-4c04-bfcd-8264bab39e80.
+[   93.130450] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 ro.
+
+[PASS] power cut during root write: sda1 still holds the old initrd 
+[PASS] power cut during root write: sdb2 carries no UUID (superblock not yet written) ''
+[PASS] after interrupted write the old root boots /dev/sda2 e7b3d417-39fd-4d60-9c4b-dce24c23140e
+[PASS] nas-update completes with the clock at 1970 (write, verify, swap) [  126.391571] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 ro.
+[PASS] second nas-update while pending refused (.prev protected) 
+[PASS] --commit before booting the staged image refused 
+# nas-update --status; echo "__R$?__""__E14__"
+[  128.513793] EXT4-fs (sdb1): mounting ext3 file system using the ext4 subsystem
+[  128.518897] EXT4-fs (sdb1): mounted filesystem 3603a0f9-5a67-4c04-bfcd-8264bab39e80 r/w with ordered data mode. Quota mode: disabled.
+[  128.558686] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 r/w.
+nas-update: running root /dev/sda2 UUID e7b3d417-39fd-4d60-9c4b-dce24c23140e; other root /dev/sdb2 UUID e8c44f60-997c-4fce-9f2d-34eaba75bb86
+nas-update: /tmp/nas-update.sdb: initrd -> e8c44f60-997c-4fce-9f2d-34eaba75bb86, .prev -> e7b3d417-39fd-4d60-9c4b-dce24c23140e
+nas-update: /tmp/nas-update.sdb: kernel sha256 dcd8bbb01f484d23..., leftovers: none
+    STATE=staged
+    NEW_UUID=e8c44f60-997c-4fce-9f2d-34eaba75bb86
+    PREV_UUID=e7b3d417-39fd-4d60-9c4b-dce24c23140e
+    NEW_PART=sdb2
+    GEN=1
+    KSHA=dcd8bbb01f484d239ade23e5699d4ca317fbf588e74afee8fac1f0221f0ce6d2
+    DATE=1970-01-02T00:01:07Z
+nas-update: /boot: initrd -> e8c44f60-997c-4fce-9f2d-34eaba75bb86, .prev -> e7b3d417-39fd-4d60-9c4b-dce24c23140e
+nas-update: /boot: kernel sha256 dcd8bbb01f484d23..., leftovers: none
+    STATE=staged
+    NEW_UUID=e8c44f60-997c-4fce-9f2d-34eaba75bb86
+    PREV_UUID=e7b3d417-39fd-4d60-9c4b-dce24c23140e
+    NEW_PART=sdb2
+    GEN=1
+    KSHA=dcd8bbb01f484d239ade23e5699d4ca317fbf588e74afee8fac1f0221f0ce6d2
+    DATE=1970-01-02T00:01:07Z
+[  131.082218] EXT4-fs (sdb1): unmounting filesystem 3603a0f9-5a67-4c04-bfcd-8264bab39e80.
+[  131.110789] EXT4-fs (sda1): re-mounted 3603a0f9-5a67-4c04-bfcd-8264bab39e80 ro.
+
+[PASS] sda1 initrd now points at B 
+[FAIL] slow second disk: initrd waits and boots the staged root from sdb2 /dev/sda2 e7b3d417-39fd-4d60-9c4b-dce24c23140e
+[FAIL] slow second disk: no 'does not match this initrd' fallback 
+stopped after the slow-disk case
+11/13 passed
+EXIT=1
