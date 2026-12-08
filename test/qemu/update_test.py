@@ -253,8 +253,13 @@ result("--commit refused with an orphaned *.new from an interrupted pair swap", 
 run(p, "rm /boot/uImage.buffalo.new && sync")
 rc, o = run(p, "nas-update --commit")
 rc2, o2 = run(p, "blkid -p -o value -s UUID /dev/sda2")
-result("--commit refused when the kernel is not the recorded one (new initrd, old kernel)", rc != 0 and "recorded kernel" in o and o2.strip().splitlines()[-1] == uA, o.strip().splitlines()[-1] if o.strip() else "")
-run(p, "cp /tmp/k.new /boot/uImage.buffalo && sync && mount -o remount,ro /boot")   # swap completed by hand
+result("--commit refused when the two boot partitions hold different kernels", rc != 0 and "different kernels" in o and o2.strip().splitlines()[-1] == uA, o.strip().splitlines()[-1] if o.strip() else "")
+# both partitions on the old kernel but the initrd already new: only the recorded hash can tell
+run(p, "mkdir -p /tmp/m && mount -t ext3 /dev/sdb1 /tmp/m && cp /tmp/m/uImage.buffalo.prev /tmp/m/uImage.buffalo && sync")
+rc, o = run(p, "nas-update --commit")
+rc2, o2 = run(p, "blkid -p -o value -s UUID /dev/sda2")
+result("--commit refused when the kernel is not the recorded one (new initrd, old kernel on both)", rc != 0 and "recorded kernel" in o and o2.strip().splitlines()[-1] == uA, o.strip().splitlines()[-1] if o.strip() else "")
+run(p, "cp /tmp/k.new /boot/uImage.buffalo && cp /tmp/k.new /tmp/m/uImage.buffalo && sync && umount /tmp/m && mount -o remount,ro /boot")   # swap completed by hand
 p.sendline("nas-update --commit")
 p.expect("copying /dev/sdb2 onto /dev/sda2", timeout=120)
 time.sleep(3)
