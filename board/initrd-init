@@ -6,8 +6,14 @@
 # Root selection, each candidate mounted read-only and accepted only if it
 # has /sbin/init:
 #   1. sda2, then sdb2, whose filesystem UUID equals /UUID (baked in at build)
-#   2. any other device with that UUID (blkid -U)
-#   3. sda2, then sdb2, whatever their UUID (an older image; recovery only)
+#   2. (only once the disks have had time to appear) sda2, then sdb2,
+#      whatever their UUID: an older image, recovery only, with a warning
+# Only sda2/sdb2 are ever considered: no other device, whatever its UUID.
+# SATA probing can lag the initramfs and the two disks need not appear
+# together, so step 1 is retried while waiting. It succeeds immediately when
+# the matching root is there (no delay on a healthy boot); step 2 waits until
+# both partitions exist, or 8 s after the first one appeared (20 s in total),
+# so a genuine single-disk boot costs at most that grace window.
 # If nothing mounts: rescue shell on the console (needs the serial header),
 # repeated, never a kernel panic.
 
@@ -23,39 +29,50 @@ say "Press ENTER within 5 s for a rescue shell"
 FORCESHELL=0
 read -t 5 _ && FORCESHELL=1
 
-# SATA probing can lag the initramfs; wait up to ~10 s for disk 0 or 1.
-n=0
-while [ ! -b /dev/sda2 ] && [ ! -b /dev/sdb2 ] && [ $n -lt 10 ]; do
-	sleep 1
-	n=$((n + 1))
-done
-
+QUIET=1
 try_root() {
 	dev=$1
 	[ -b "$dev" ] || return 1
 	t=$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)
 	case $t in ext4|ext3|ext2) ;; *) return 1 ;; esac
-	mount -t "$t" -o ro "$dev" /mnt/root 2>/dev/null || { say "mount $dev failed"; return 1; }
+	mount -t "$t" -o ro "$dev" /mnt/root 2>/dev/null || { [ "$QUIET" = 1 ] || say "mount $dev failed"; return 1; }
 	if [ -x /mnt/root/sbin/init ]; then
 		say "root is $dev (UUID $(blkid -p -o value -s UUID "$dev" 2>/dev/null))"
 		return 0
 	fi
-	say "$dev has no /sbin/init"
+	[ "$QUIET" = 1 ] || say "$dev has no /sbin/init"
 	umount /mnt/root 2>/dev/null
+	return 1
+}
+
+# Step 1: a root whose UUID is the one this initrd was built for.
+by_uuid() {
+	for d in /dev/sda2 /dev/sdb2; do
+		[ -b "$d" ] || continue
+		[ "$(blkid -p -o value -s UUID "$d" 2>/dev/null)" = "$want" ] || continue
+		try_root "$d" && return 0
+	done
 	return 1
 }
 
 found=0
 if [ "$FORCESHELL" = 0 ]; then
-	for d in /dev/sda2 /dev/sdb2; do
-		[ -b "$d" ] || continue
-		[ "$(blkid -p -o value -s UUID "$d" 2>/dev/null)" = "$want" ] || continue
-		try_root "$d" && { found=1; break; }
+	n=0
+	seen=-1
+	while :; do
+		by_uuid && { found=1; break; }
+		[ -b /dev/sda2 ] && [ -b /dev/sdb2 ] && break
+		if [ "$seen" -lt 0 ] && { [ -b /dev/sda2 ] || [ -b /dev/sdb2 ]; }; then
+			seen=$n
+		fi
+		[ "$seen" -ge 0 ] && [ $((n - seen)) -ge 8 ] && break
+		[ "$n" -ge 20 ] && break
+		sleep 1
+		n=$((n + 1))
 	done
-	if [ "$found" = 0 ] && [ -n "$want" ]; then
-		for d in $(blkid -U "$want" 2>/dev/null); do
-			try_root "$d" && { found=1; break; }
-		done
+	if [ "$found" = 0 ]; then
+		QUIET=0
+		by_uuid && found=1
 	fi
 	if [ "$found" = 0 ]; then
 		say "no usable root with UUID $want; trying any root partition"

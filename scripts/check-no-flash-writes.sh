@@ -9,7 +9,7 @@ i=${3:-}
 bad=0
 names='fw_setenv fw_printenv flashcp flash_erase flash_eraseall flash_unlock
 	flash_lock nandwrite nanddump nandtest mtd_debug mtdinfo ubiformat ubiattach
-	ubimkvol ubiupdatevol mkfs.ubifs mkfs.jffs2 armada370_nand_install.sh
+	ubimkvol ubiupdatevol ubidetach ubirmvol ubirsvol ubirename mkfs.ubifs mkfs.jffs2 armada370_nand_install.sh
 	flashrom devmem devmem2'
 for tree in "$t" ${i:+"$i"}; do
 	[ -d "$tree" ] || { echo "check-no-flash-writes: no $tree" >&2; exit 1; }
@@ -20,18 +20,29 @@ for tree in "$t" ${i:+"$i"}; do
 	if [ -e "$tree/etc/fw_env.config" ]; then
 		echo "check-no-flash-writes: forbidden /etc/fw_env.config in $tree" >&2; bad=1
 	fi
-	# Every text file in the tree (scripts, configs, /usr/share included).
-	if grep -rIlE '/dev/mtd|/dev/mem\b|fw_setenv|flashcp|flash_erase|nandwrite' "$tree" 2>/dev/null; then
-		echo "check-no-flash-writes: text files above reference flash/MTD tools" >&2; bad=1
+	# Every file in the tree, ELF binaries and libraries included (grep -a):
+	# nothing may name an MTD device or a flash/U-Boot-env tool.
+	if grep -rlaE '/dev/mtd|fw_setenv|fw_env|flashcp|flash_erase|nandwrite|ubiupdatevol' "$tree" 2>/dev/null; then
+		echo "check-no-flash-writes: files above reference flash/MTD tools" >&2; bad=1
+	fi
+	# /dev/mem: only the three tools that read it for hardware info (the
+	# kernel has DEVMEM off, so it does not exist; check-kernel-config.sh).
+	if grep -rlaE '/dev/mem\b' "$tree" 2>/dev/null | grep -vE '/(lscpu|mdadm|mdmon)$'; then
+		echo "check-no-flash-writes: files above reference /dev/mem" >&2; bad=1
 	fi
 done
-# BusyBox applets that touch flash or physical memory must be compiled out.
-for bb in "$t/bin/busybox" ${i:+"$i/bin/busybox"}; do
-	[ -x "$bb" ] || continue
-	for a in flashcp flash_eraseall flash_lock flash_unlock nandwrite nanddump ubiattach ubimkvol ubirename devmem; do
-		if strings "$bb" 2>/dev/null | grep -qx "$a"; then
-			echo "check-no-flash-writes: $bb has applet $a" >&2; bad=1
-		fi
+# BusyBox applets that touch flash or physical memory must be compiled out,
+# in every BusyBox binary of either tree (not just bin/busybox).
+for tree in "$t" ${i:+"$i"}; do
+	# shellcheck disable=SC2044  # build-tree paths, no whitespace
+	for bb in $(find "$tree" -type f -perm -u+x 2>/dev/null); do
+		grep -qa 'BusyBox v' "$bb" 2>/dev/null || continue
+		for a in flashcp flash_eraseall flash_lock flash_unlock nandwrite nanddump \
+			ubiattach ubidetach ubimkvol ubirmvol ubirsvol ubiupdatevol ubirename devmem; do
+			if strings "$bb" 2>/dev/null | grep -qx "$a"; then
+				echo "check-no-flash-writes: $bb has applet $a" >&2; bad=1
+			fi
+		done
 	done
 done
 if [ -n "$k" ]; then
