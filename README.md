@@ -45,21 +45,25 @@ Device nodes come from devtmpfs. Drivers the initrd needs are built-in.
 tree's `board/initrd-init` (it replaces upstream `initrd_init`, issue #19).
 It finds the root by the UUID baked into the initrd from `rootfs.ext2`,
 tries `sda2` then `sdb2`, accepts a candidate only if it mounts read-only
-and has `/sbin/init`, falls back to any root partition, and opens a rescue
-shell (serial) instead of panicking if nothing mounts. Then `switch_root`. A squashfs has no such UUID.
+and has `/sbin/init`, and opens a rescue shell (serial) instead of panicking
+if nothing mounts. It retries the UUID match while the disks appear (no delay
+when the matching root is already there), and only falls back to "any root"
+(with a warning) once both partitions exist or 8 s after the first one (20 s
+at most), so a slow second disk does not make it boot the old root. Nothing
+but `sda2`/`sdb2` is ever considered. Then `switch_root`. A squashfs has no such UUID.
 `BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW` is unset, and `inittab` does not
 remount `/`. `/run`, `/tmp`, and `/var` are tmpfs, created by `nas-boot`
 before `rcS`. They are not in `fstab`: a later `mount -a` of tmpfs on `/var`
 would hide the Samba bind mount.
 
 **Root is not RAID.** The initrd does not assemble md at all. Metadata 1.0 or 0.90 would expose the ext4
-superblock on a raw member, and `blkid -U` would mount one disk and skip the
+superblock on a raw member, and a UUID lookup would mount one disk and skip the
 array. So each disk's partition 2 is a plain ext4 copy of `rootfs.ext2` (same
 UUID, label `BRROOT`). The initrd mounts one of them read-only. (Upstream
 `initrd_init`'s last-resort `PARTLABEL=BRROOT` lookup returns both disks at
 once and ends in a kernel panic; that is why this tree has its own init.)
-`BR2_PACKAGE_UTIL_LINUX_BINARIES` is set so that `blkid -U` in the initrd is
-util-linux. BusyBox `blkid` does not take `-U`.
+`BR2_PACKAGE_UTIL_LINUX_BINARIES` is set so that `blkid -p -o value -s UUID`
+in the initrd is util-linux (BusyBox `blkid` does not take those options).
 
 **Boot is not RAID either.** Stock U-Boot 2011.12 does `ext2load ide 0:1`.
 It does not understand md, and it only tries disk 0 partition 1. Partition 1
@@ -291,8 +295,15 @@ bump.
   MVNETA, MARVELL_PHY, EXT4_FS, BLK_DEV_MD, MD_RAID1, DEVTMPFS,
   ORION_WATCHDOG, WATCHDOG_HANDLE_BOOT_ENABLED, SENSORS_GPIO_FAN, LEDS_GPIO,
   KEYBOARD_GPIO, ARM_APPENDED_DTB, ARM_ATAG_DTB_COMPAT, MACH_ARMADA_370,
-  EFI/MSDOS partitions, ...), `# CONFIG_MTD is not set`, and MTD_SPI_NOR,
-  MTD_NAND*, MTD_UBI, SPI_SPIDEV, SPI_ORION, DEVMEM all off.
+  EFI/MSDOS partitions, RD_GZIP, TMPFS, BINFMT_ELF/SCRIPT, the serial console
+  (SERIAL_8250, _CONSOLE, _DW, SERIAL_OF_PLATFORM: the Armada 370 UART is
+  `snps,dw-apb-uart`), THERMAL_HWMON, ...), `# CONFIG_MTD is not set`, and
+  MTD_SPI_NOR, MTD_NAND*, MTD_UBI, SPI_SPIDEV, SPI_ORION, DEVMEM, MODULES,
+  DEVKMEM (removed in 5.13, so "absent or off"), DEVPORT, KEXEC, KEXEC_FILE
+  all off. `EXT3_FS` is not asserted: in 6.12 it is a stub, `/boot` (ext3) is
+  served by `EXT4_FS=y`. With no module loader, `check-no-flash-writes.sh`
+  also fails on any shipped `.ko` (after changing the kernel config, remove a
+  stale `output/target/lib/modules`).
 - `scripts/check-no-flash-writes.sh`: whole target tree and the initrd tree.
 - `scripts/check-images.sh`: see *Image hook*.
 
@@ -409,7 +420,8 @@ root is written and verified:
 
 1. **Preflight.** Both disks and both boot partitions present (`-b`), no
    update already pending, `SHA256SUMS` verified, both U-Boot headers sane
-   (magic, payload length), the incoming initrd's `/UUID` equals the
+   (magic, header and data CRC, payload length, OS/arch/type/compression,
+   load/entry address: the same checks as `check-images.sh`), the incoming initrd's `/UUID` equals the
    `rootfs.ext2` UUID and differs from the running root, and on every boot
    partition either `initrd.buffalo` or `initrd.buffalo.prev` points at the
    running root.
@@ -425,9 +437,11 @@ root is written and verified:
 5. **Swap boot files** on `sdb1`, then `sda1` (U-Boot reads `sda1`): the
    running system's files become `*.prev` (only if they really point at the
    running root), the new files go to `*.new`, `sync`, `cmp`, then `mv` over
-   the live names (atomic rename on ext3), `sync`. A cut between the two
-   renames leaves one new and one old file; the old initrd finds the old
-   root, the new initrd finds the verified new root.
+   the live names (atomic rename on ext3), `sync`, initrd first and kernel
+   second. Each rename is atomic but the pair is not: a cut between them
+   leaves a new initrd with the old kernel (plus an orphaned
+   `uImage.buffalo.new`). That boots (the initrd carries no modules and the
+   new root is already verified), but `--commit` refuses it, see below.
 6. **Record** `STATE=staged` and a generation number in `nas-update.state` on
    both boot partitions (not on `/srv`, which can be degraded or read-only).
 
@@ -437,8 +451,11 @@ Reboot. The new initrd mounts the new root. When that boot is good:
 nas-update --commit
 ```
 
-`--commit` refuses unless you are running the staged image and every boot
-partition's initrd points at the running root. It copies the running root
+`--commit` refuses unless you are running the staged image, every boot
+partition's initrd points at the running root, **no `*.new` file is left on
+any boot partition**, the boot partitions hold the same kernel, and that
+kernel's SHA-256 is the `KSHA` recorded at staging (so a half-finished pair
+swap cannot be blessed; fix it with `--rollback`, reboot, stage again). It copies the running root
 onto the other disk (superblock last), verifies it with `cmp` after dropping
 caches, checks the UUID, and records `STATE=committed`.
 
@@ -453,7 +470,10 @@ reboot
 `--rollback` refuses if the recorded generation is committed, or if the
 recorded previous root UUID (which must match `initrd.buffalo.prev`) is not on
 either root partition. A boot partition whose live initrd already points at
-the previous root (a staging run cut before reaching it) is left alone.
+the previous root (a staging run cut before reaching it) is left alone. It
+restores the kernel first and the initrd second (the reverse of staging), so
+"initrd already previous" implies "kernel already previous", and removes
+every leftover `*.new` on both boot partitions.
 Otherwise it restores `*.prev` the same safe way and records
 `STATE=rolledback`. An interrupted staging run (`STATE=staging`) can be rerun
 from the old root; from the new root, `--commit` or `--rollback` first.
@@ -649,6 +669,13 @@ issues #2-#24. Fixes:
 | #9, #10, #17 | Mandatory spare-disk U-Boot test as step one; `mke2fs -b 4096 -I 128`; serial-number checks before `sgdisk --zap-all` |
 | #22, #23 | Fan reads SMART 194 then 190, ignores non-fatal `smartctl` exit bits, forces state 2 for an awake disk with no reading; failed md member `sdX4[n](F)` lights its bay LED |
 | #24 | Upstream pinned to 9ce7481 (`scripts/check-upstream-pin.sh`, plus SHA256 of `functions.sh` and `armhf_shim`) |
+| Gemini round (PR #25): #26 | initrd retries the UUID match while the disks appear and only falls back to "any root" after both partitions exist or 8 s after the first (20 s max); a slow second disk no longer boots the old root |
+| #27 | Kernel-config guard also asserts RD_GZIP, TMPFS, BINFMT_ELF/SCRIPT, SERIAL_8250 + _CONSOLE + **_DW** (the real Armada 370 UART driver) + OF_PLATFORM, THERMAL_HWMON; MODULES, DEVKMEM, DEVPORT, KEXEC(_FILE) off (MODULES, DEVPORT and KEXEC are now off in the kernel fragment; UDF and the OMAP RNG are dropped). `EXT3_FS` deliberately not asserted (6.12 stub) |
+| #28 | `--commit` refuses on any `*.new`, differing kernels, or a kernel that is not the recorded `KSHA` |
+| #29 | `--rollback` removes `*.new` on both boot partitions; restores uImage before initrd |
+| #30 | `nas-update` checks the full U-Boot header: both CRCs, OS, arch, type, compression, load/entry |
+| #31 | Flash guard scans every file (ELF too) for MTD/flash-tool strings, `/dev/mem` only in `lscpu`/`mdadm`/`mdmon`, any BusyBox binary for applets (UBI list completed), and fails on shipped `.ko` |
+| #32 | initrd no longer falls back to `blkid -U`; only `sda2`/`sdb2` are ever considered |
 | (IT, own diff review) | `STATE=staging` recorded after the new root verifies and before the boot-file swap. Without it, a cut or rename failure between the two boot partitions after a committed generation left `STATE=committed`, and `--rollback` refused although `.prev` was valid. `--rollback` now skips a boot partition whose live initrd already points at the previous root |
 | (IT) | `/etc/e2fsck.conf` `broken_system_clock = true`: no RTC, so before NTP every superblock time is "in the future" and `nas-update`'s `fsck -n` would refuse a good image |
 

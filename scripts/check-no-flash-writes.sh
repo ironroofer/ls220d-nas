@@ -17,6 +17,9 @@ for tree in "$t" ${i:+"$i"}; do
 		f=$(find "$tree" -name "$n" \( -type f -o -type l \) 2>/dev/null | head -n 1)
 		[ -n "$f" ] && { echo "check-no-flash-writes: forbidden $n at ${f#$tree}" >&2; bad=1; }
 	done
+	# The kernel has no module loader (CONFIG_MODULES off): no .ko may ship.
+	f=$(find "$tree" -name '*.ko' -o -name '*.ko.*' 2>/dev/null | head -n 1)
+	[ -n "$f" ] && { echo "check-no-flash-writes: kernel module ${f#$tree} shipped; the kernel has no module support" >&2; bad=1; }
 	if [ -e "$tree/etc/fw_env.config" ]; then
 		echo "check-no-flash-writes: forbidden /etc/fw_env.config in $tree" >&2; bad=1
 	fi
