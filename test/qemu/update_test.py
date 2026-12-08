@@ -10,7 +10,7 @@ which drops everything not yet written to the image file.
 
 usage: update_test.py <output/images dir> <workdir with zImage, inittab.test>
 """
-import os, re, shutil, subprocess, sys, time, pexpect
+import os, re, shutil, socket, subprocess, sys, time, pexpect
 
 IMG, W = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 os.environ["PATH"] += ":/usr/sbin:/sbin"
@@ -89,13 +89,23 @@ shutil.copy(os.path.join(IMG, "initrd.buffalo"), t("A.initrd"))        # the rea
 make_initrd(uB, t("B.initrd"))
 make_initrd(uC, t("C.initrd"))
 shutil.copy(os.path.join(IMG, "uImage.buffalo"), t("uImage.buffalo"))
+# Distinct but valid kernels for the later generations (same payload, new
+# header name): a half-finished swap must be visible as a different kernel.
+sh(f"tail -c +65 {t('uImage.buffalo')} > {t('k.bin')}")
+for n in ("2", "3"):
+    sh(f"{MKIMAGE} -A arm -O linux -T kernel -C none -a 0x8000 -e 0x8000 -n gen{n}-kernel -d {t('k.bin')} {t('uImage'+n+'.buffalo')} >/dev/null")
+# valid header and SHA256SUMS, one payload byte flipped: only the CRC can tell
+d = bytearray(open(t("uImage2.buffalo"), "rb").read()); d[1000] ^= 0xff
+open(t("uImage-badcrc.buffalo"), "wb").write(d)
 print(f"A={uA} B={uB} C={uC}")
 
 # transfer disk: B set + SHA256SUMS, and a mismatched set (A's initrd with B's root)
 x = t("xfer"); shutil.rmtree(x, ignore_errors=True)
-for d, ini, root in (("B", "B.initrd", "B.ext2"), ("bad", "A.initrd", "B.ext2"), ("C", "C.initrd", "C.ext2")):
+open(t("tiny.ext2"), "wb").write(os.urandom(1 << 20))
+for d, ini, root, ker in (("B", "B.initrd", "B.ext2", "uImage2.buffalo"), ("bad", "A.initrd", "B.ext2", "uImage2.buffalo"),
+                          ("C", "C.initrd", "C.ext2", "uImage3.buffalo"), ("badcrc", "B.initrd", "tiny.ext2", "uImage-badcrc.buffalo")):
     os.makedirs(f"{x}/{d}")
-    shutil.copy(t("uImage.buffalo"), f"{x}/{d}/uImage.buffalo")
+    shutil.copy(t(ker), f"{x}/{d}/uImage.buffalo")
     shutil.copy(t(ini), f"{x}/{d}/initrd.buffalo")
     shutil.copy(t(root), f"{x}/{d}/rootfs.ext2")
     sh(f"cd {x}/{d} && sha256sum uImage.buffalo initrd.buffalo rootfs.ext2 > SHA256SUMS")
@@ -109,20 +119,42 @@ make_disk(t("sdb.img"), t("A.ext2"), t("bootA2.img"))
 
 # ------------------------------------------------------------ guest helpers
 N = [0]
-def boot(disks=("sda.img", "sdb.img")):
+BOOT_PRE = ""
+def hotplug(sock, cmd):
+    s_ = socket.socket(socket.AF_UNIX); s_.connect(sock); s_.settimeout(10)
+    try: s_.recv(4096)
+    except Exception: pass
+    s_.sendall((cmd + "\n").encode()); time.sleep(1)
+    try: s_.recv(4096)
+    except Exception: pass
+    s_.close()
+
+def boot(disks=("sda.img", "sdb.img"), slow_sdb=None):
+    """slow_sdb=N: the second disk is not there at boot; hot-plugged N s after the
+    initrd's 'Press ENTER' line (the retry window is open by then)."""
     want = sda1_initrd()
+    mon = t("mon.sock")
+    if os.path.exists(mon): os.remove(mon)
     cmd = (f"qemu-system-arm -M virt -cpu cortex-a15 -m 256 -nographic -no-reboot -nic none "
            f"-kernel {K} -initrd {t('cur.gz')} -append 'console=ttyAMA0' "
            f"-device virtio-scsi-device,id=scsi ")
     for i, d in enumerate(disks):
-        cmd += (f"-drive if=none,file={t(d)},format=raw,id=d{i},cache=writeback "
-                f"-device scsi-hd,drive=d{i},bus=scsi.0,channel=0,scsi-id={i},lun=0 ")
+        cmd += f"-drive if=none,file={t(d)},format=raw,id=d{i},cache=writeback "
+        if not (slow_sdb and i == 1):
+            cmd += f"-device scsi-hd,drive=d{i},bus=scsi.0,channel=0,scsi-id={i},lun=0 "
+    if slow_sdb: cmd += f"-monitor unix:{mon},server,nowait "
     cmd += f"-drive if=none,file={t('xfer.img')},format=raw,id=x,readonly=on -device virtio-blk-device,drive=x"
     p = pexpect.spawn(cmd, encoding="utf-8", timeout=600, logfile=LOG)
+    if slow_sdb:
+        p.expect("initrd: Press ENTER", timeout=300)
+        time.sleep(slow_sdb)
+        hotplug(mon, "device_add scsi-hd,drive=d1,bus=scsi.0,channel=0,scsi-id=1,lun=0,id=hp1")
     i = p.expect([r"initrd: root is (/dev/\S+) \(UUID (\S+)\)", r"initrd: rescue shell:"], timeout=300)
     if i == 1:
         return p, None, None, want
     dev, uuid = p.match.group(1), p.match.group(2)
+    global BOOT_PRE
+    BOOT_PRE = p.before
     p.expect("please press Enter|# ", timeout=300)
     time.sleep(45); p.sendline("")
     return p, dev, uuid, want
@@ -165,6 +197,8 @@ result("nas-boot: /srv on md (rw), /boot read-only", "/dev/md1 /srv rw" in o and
 run(p, "mkdir -p /tmp/x && mount -o ro /dev/vda /tmp/x && ls /x")
 rc, o = run(p, "mkdir -p /srv/.nas-images/incoming && cp /tmp/x/bad/* /srv/.nas-images/incoming/ && nas-update")
 result("mismatched initrd/rootfs set refused before any write", rc != 0 and "different builds" in o, o.strip().splitlines()[-1] if o.strip() else "")
+rc, o = run(p, "cp /tmp/x/badcrc/* /srv/.nas-images/incoming/ && nas-update")
+result("valid SHA256SUMS but corrupt uImage payload refused (data CRC)", rc != 0 and "data CRC mismatch" in o, o.strip().splitlines()[-1] if o.strip() else "")
 rc, o = run(p, "nas-update --status")
 print(o)
 p.sendline(STAGE)
@@ -189,9 +223,14 @@ rc, o = run(p, "nas-update --status"); print(o)
 off(p)
 result("sda1 initrd now points at B", sda1_initrd() == uB)
 
-# Boot 4: new root. Roll back, prove the old root boots.
-p, dev, uuid, want = boot()
-result("staged image boots from sdb2", dev == "/dev/sdb2" and uuid == uB and ver(p) == "B", f"{dev} {uuid}")
+# Boot 4: new root, with sdb appearing 2 s into the initrd's retry window
+# (sda2 is the old root A, the initrd wants B). The old loop left as soon as
+# sda2 existed and booted A with B's initrd.
+p, dev, uuid, want = boot(slow_sdb=7)
+result("slow second disk: initrd waits and boots the staged root from sdb2", dev == "/dev/sdb2" and uuid == uB and ver(p) == "B", f"{dev} {uuid}")
+result("slow second disk: no 'does not match this initrd' fallback", "does not match this initrd" not in BOOT_PRE and "no usable root" not in BOOT_PRE)
+if os.environ.get("UPDATE_TEST_STOP") == "slowdisk":
+    off(p); print("stopped after the slow-disk case"); print(f"{sum(1 for r in RESULTS if r[1])}/{len(RESULTS)} passed"); sys.exit(0 if all(r[1] for r in RESULTS) else 1)
 rc, o = run(p, "nas-update --rollback")
 result("--rollback before commit accepted", rc == 0, o.strip().splitlines()[-1])
 off(p)
@@ -204,6 +243,18 @@ result("restage after rollback", rc == 0, o.strip().splitlines()[-1])
 off(p)
 p, dev, uuid, want = boot()
 result("restaged image boots", dev == "/dev/sdb2" and uuid == uB)
+# Reproduce what a power cut between the two renames leaves on sda1: new
+# initrd, OLD kernel, orphaned uImage.buffalo.new. --commit must refuse and
+# must not touch sda2.
+run(p, "mount -o remount,rw /boot && cp /boot/uImage.buffalo /tmp/k.new && cp /tmp/k.new /boot/uImage.buffalo.new && cp /boot/uImage.buffalo.prev /boot/uImage.buffalo && sync")
+rc, o = run(p, "nas-update --commit")
+rc2, o2 = run(p, "blkid -p -o value -s UUID /dev/sda2")
+result("--commit refused with an orphaned *.new from an interrupted pair swap", rc != 0 and "left over" in o and o2.strip().splitlines()[-1] == uA, o.strip().splitlines()[-1] if o.strip() else "")
+run(p, "rm /boot/uImage.buffalo.new && sync")
+rc, o = run(p, "nas-update --commit")
+rc2, o2 = run(p, "blkid -p -o value -s UUID /dev/sda2")
+result("--commit refused when the kernel is not the recorded one (new initrd, old kernel)", rc != 0 and "recorded kernel" in o and o2.strip().splitlines()[-1] == uA, o.strip().splitlines()[-1] if o.strip() else "")
+run(p, "cp /tmp/k.new /boot/uImage.buffalo && sync && mount -o remount,ro /boot")   # swap completed by hand
 p.sendline("nas-update --commit")
 p.expect("copying /dev/sdb2 onto /dev/sda2", timeout=120)
 time.sleep(3)
@@ -227,7 +278,10 @@ p, dev, uuid, want = boot()
 result("cut between boot partitions: sda1 still boots B from sdb2", dev == "/dev/sdb2" and uuid == uB and want == uB, f"{dev} {uuid}")
 rc, o = run(p, "nas-update --status"); print(o)
 result("state recorded as staging before the boot-file swap", "STATE=staging" in o)
+run(p, "mount -o remount,rw /boot && cp /boot/initrd.buffalo /boot/initrd.buffalo.new && sync")   # orphan: cut after the initrd copy
 rc, o = run(p, "nas-update --rollback")
+rc3, o3 = run(p, "mkdir -p /tmp/m && mount -o ro -t ext3 /dev/sdb1 /tmp/m && ls -a /boot /tmp/m; umount /tmp/m")
+result("--rollback removes orphaned *.new on every boot partition", ".new" not in o3 and "uImage.buffalo" in o3, o3.strip().replace("\n", " ")[-200:])
 result("--rollback after a cut mid-swap (previous gen committed) accepted", rc == 0, o.strip().splitlines()[-1] if o.strip() else "")
 rc, o = run(p, "nas-update --status")
 result("after rollback both boot partitions point at B", o.count(f"initrd -> {uB}") == 2, o.strip().replace("\n", " | ")[-300:])

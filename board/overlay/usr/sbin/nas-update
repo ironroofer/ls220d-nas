@@ -71,17 +71,43 @@ part_bytes() { echo $(( $(cat "/sys/class/block/$1/size") * 512 )); }
 
 # 4-byte big-endian unsigned at byte offset $2 of file $1.
 be32() {
+	# shellcheck disable=SC2046  # word splitting of od output is intended
 	set -- $(od -An -tu1 -j "$2" -N 4 "$1")
 	[ $# -eq 4 ] || return 1
 	echo $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 ))
 }
 
-# Legacy U-Boot image: magic 0x27051956 and header size field == file size - 64.
+# CRC-32 (the zlib/U-Boot one) of stdin: it is the gzip trailer's first field.
+crc32_stdin() {
+	# shellcheck disable=SC2046
+	set -- $(gzip -1c | tail -c 8 | head -c 4 | od -An -tu1)
+	[ $# -eq 4 ] || return 1
+	echo $(( $1 | ($2 << 8) | ($3 << 16) | ($4 << 24) ))
+}
+
+# Legacy U-Boot image, same checks as scripts/check-images.sh at build time:
+# magic, header CRC, payload length and CRC, OS=Linux, arch=ARM, image type,
+# compression, load and entry address.
+#   check_uimage FILE TYPE LOAD COMP   (kernel: 2 0x8000 0; ramdisk: 3 0 1)
 check_uimage() {
-	f=$1
+	f=$1 want_type=$2 want_load=$3 want_comp=$4
 	[ "$(be32 "$f" 0)" = "$((0x27051956))" ] || die "$f: not a U-Boot image"
 	sz=$(be32 "$f" 12) || die "$f: short header"
 	[ "$((sz + 64))" = "$(wc -c < "$f")" ] || die "$f: payload length does not match header (truncated?)"
+	[ "$(be32 "$f" 16)" = "$((want_load))" ] && [ "$(be32 "$f" 20)" = "$((want_load))" ] \
+		|| die "$f: load/entry address is not $want_load"
+	# shellcheck disable=SC2046
+	set -- $(od -An -tu1 -j 28 -N 4 "$f")
+	[ $# -eq 4 ] || die "$f: short header"
+	[ "$1" = 5 ] || die "$f: OS is not Linux"
+	[ "$2" = 2 ] || die "$f: architecture is not ARM"
+	[ "$3" = "$want_type" ] || die "$f: image type is $3, want $want_type"
+	[ "$4" = "$want_comp" ] || die "$f: compression is $4, want $want_comp"
+	head -c 64 "$f" > "$WORK/hdr"
+	dd if=/dev/zero of="$WORK/hdr" bs=1 seek=4 count=4 conv=notrunc 2>/dev/null
+	[ "$(crc32_stdin < "$WORK/hdr")" = "$(be32 "$f" 4)" ] || die "$f: header CRC mismatch"
+	[ "$(tail -c +65 "$f" | crc32_stdin)" = "$(be32 "$f" 24)" ] || die "$f: data CRC mismatch (corrupt image)"
+	rm -f "$WORK/hdr"
 }
 
 # Root UUID baked into an initrd.buffalo (U-Boot header + gzip cpio, /UUID).
@@ -187,19 +213,36 @@ state_get() {   # $1 = key; reads the first boot partition that has a state file
 	echo ''
 }
 
-state_put() {   # args: STATE NEW_UUID PREV_UUID NEW_PART GEN
-	printf 'STATE=%s\nNEW_UUID=%s\nPREV_UUID=%s\nNEW_PART=%s\nGEN=%s\nDATE=%s\n' \
-		"$1" "$2" "$3" "$4" "$5" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$WORK/state"
+# KSHA is the SHA-256 of the uImage.buffalo the boot partitions are meant to
+# hold now (the staged kernel; after a rollback, the restored one).
+state_put() {   # args: STATE NEW_UUID PREV_UUID NEW_PART GEN KSHA
+	printf 'STATE=%s\nNEW_UUID=%s\nPREV_UUID=%s\nNEW_PART=%s\nGEN=%s\nKSHA=%s\nDATE=%s\n' \
+		"$1" "$2" "$3" "$4" "$5" "${6:-}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$WORK/state"
 	for mp in $BOOT_MPS; do
 		put "$WORK/state" "$mp/$STATE_FILE" || die "cannot write state on $mp"
 	done
 }
 
-# Every boot partition's live initrd must point at UUID $1.
+sha_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+# The boot set is complete and consistent: no *.new left by an interrupted
+# copy or swap, every live initrd points at UUID $1, and every live uImage is
+# the same file and, when a kernel hash is recorded, the recorded one. Dies
+# with the reason: a half-finished pair swap must not be blessed by --commit.
 boots_point_at() {
+	ksha=$(state_get KSHA)
+	first=
 	for mp in $BOOT_MPS; do
+		for f in "$mp"/*.new; do
+			[ -e "$f" ] && die "$f is left over from an interrupted update; run: nas-update --rollback, reboot, then stage again"
+		done
 		u=$(initrd_uuid "$mp/initrd.buffalo") || return 1
 		[ "$u" = "$1" ] || return 1
+		k=$(sha_of "$mp/uImage.buffalo") || return 1
+		[ -n "$first" ] || first=$k
+		[ "$k" = "$first" ] || die "the boot partitions hold different kernels; run: nas-update --rollback, reboot, then stage again"
+		[ -z "$ksha" ] || [ "$k" = "$ksha" ] \
+			|| die "$mp/uImage.buffalo does not match the recorded kernel ($ksha); an update was interrupted. Run: nas-update --rollback, reboot, then stage again"
 	done
 }
 
@@ -229,6 +272,8 @@ do_status() {
 	log "running root /dev/$RP UUID $RUN_UUID; other root /dev/$DST UUID $(fs_uuid "/dev/$DST")"
 	for mp in $BOOT_MPS; do
 		log "$mp: initrd -> $(initrd_uuid "$mp/initrd.buffalo" || echo '?'), .prev -> $( [ -f "$mp/initrd.buffalo.prev" ] && initrd_uuid "$mp/initrd.buffalo.prev" || echo none)"
+		lo=$(ls "$mp"/*.new 2>/dev/null | tr '\n' ' ')
+		log "$mp: kernel sha256 $(sha_of "$mp/uImage.buffalo" | cut -c1-16)..., leftovers: ${lo:-none}"
 		[ -f "$mp/$STATE_FILE" ] && sed 's/^/    /' "$mp/$STATE_FILE"
 	done
 }
@@ -254,14 +299,15 @@ do_stage() {
 	grep -E "  (uImage\.buffalo|initrd\.buffalo|rootfs\.ext2)\$" "$IN/SHA256SUMS" > "$WORK/sums" || true
 	[ "$(wc -l < "$WORK/sums")" -eq 3 ] || die "SHA256SUMS must list uImage.buffalo, initrd.buffalo and rootfs.ext2"
 	( cd "$IN" && sha256sum -c -s "$WORK/sums" ) || die "SHA256SUMS mismatch"
-	check_uimage "$IN/uImage.buffalo"
-	check_uimage "$IN/initrd.buffalo"
+	check_uimage "$IN/uImage.buffalo" 2 0x8000 0
+	check_uimage "$IN/initrd.buffalo" 3 0 1
 	NEW_UUID=$(fs_uuid "$IN/rootfs.ext2")
 	[ -n "$NEW_UUID" ] || die "rootfs.ext2 has no filesystem UUID"
 	I_UUID=$(initrd_uuid "$IN/initrd.buffalo") || die "cannot read /UUID from incoming initrd"
 	[ "$I_UUID" = "$NEW_UUID" ] || die "incoming initrd wants root $I_UUID but rootfs.ext2 is $NEW_UUID (files from different builds)"
 	[ "$NEW_UUID" != "$RUN_UUID" ] || die "this image (UUID $NEW_UUID) is already the running root"
 
+	NEW_KSHA=$(sha_of "$IN/uImage.buffalo")
 	img_bytes=$(wc -c < "$IN/rootfs.ext2")
 	[ "$img_bytes" -le "$(part_bytes "$DST")" ] || die "rootfs.ext2 ($img_bytes) is larger than /dev/$DST"
 
@@ -287,14 +333,16 @@ do_stage() {
 	fsck.ext4 -n -f "/dev/$DST" >/dev/null 2>&1 || die "fsck of /dev/$DST failed; boot files NOT changed"
 	[ "$(fs_uuid "/dev/$DST")" = "$NEW_UUID" ] || die "/dev/$DST UUID is not $NEW_UUID; boot files NOT changed"
 	log "/dev/$DST verified (cmp, fsck, UUID $NEW_UUID)"
-	state_put staging "$NEW_UUID" "$RUN_UUID" "$DST" "$gen"
+	state_put staging "$NEW_UUID" "$RUN_UUID" "$DST" "$gen" "$NEW_KSHA"
 
 	for mp in $BOOT_MPS; do
 		eval "b=\$BACKUP_$(echo "$mp" | tr -c 'a-zA-Z0-9\n' _)"
+		# shellcheck disable=SC2154  # set by the eval above
 		if [ "$b" = 1 ]; then
 			put "$mp/uImage.buffalo" "$mp/uImage.buffalo.prev" || die "$mp: backup failed; boot files NOT changed on $mp"
 			put "$mp/initrd.buffalo" "$mp/initrd.buffalo.prev" || die "$mp: backup failed; boot files NOT changed on $mp"
 		fi
+		rm -f "$mp"/*.new
 		cp -f "$IN/initrd.buffalo" "$mp/initrd.buffalo.new" && cp -f "$IN/uImage.buffalo" "$mp/uImage.buffalo.new" \
 			|| die "$mp: copy failed (live files untouched)"
 		sync
@@ -305,7 +353,7 @@ do_stage() {
 		sync
 		log "boot files installed on $mp"
 	done
-	state_put staged "$NEW_UUID" "$RUN_UUID" "$DST" "$gen"
+	state_put staged "$NEW_UUID" "$RUN_UUID" "$DST" "$gen" "$NEW_KSHA"
 	log "staged generation $gen. Reboot; if the new image is good run: nas-update --commit"
 	log "to undo before reboot or from the new system: nas-update --rollback && reboot"
 }
@@ -326,7 +374,7 @@ do_commit() {
 	verify_copy "/dev/$RP" "/dev/$DST" "$n" || die "/dev/$DST does not match /dev/$RP after copy; do not reboot without checking"
 	[ "$(fs_uuid "/dev/$DST")" = "$RUN_UUID" ] || die "/dev/$DST UUID mismatch after copy"
 	gen=$(state_get GEN); gen=${gen:-0}
-	state_put committed "$RUN_UUID" "" "$DST" "$gen"
+	state_put committed "$RUN_UUID" "" "$DST" "$gen" "$(state_get KSHA)"
 	log "committed generation $gen: both root partitions carry $RUN_UUID. Rollback is no longer possible."
 }
 
@@ -339,9 +387,10 @@ do_rollback() {
 	old=$rec
 	RESTORE=
 	for mp in $BOOT_MPS; do
-		# A staging run cut short can leave this partition untouched; skip it.
-		if [ -n "$rec" ] && [ "$(initrd_uuid "$mp/initrd.buffalo" || true)" = "$rec" ] \
-			&& [ ! -f "$mp/uImage.buffalo.new" ]; then
+		# Skip a partition whose live initrd already is the previous root's.
+		# Safe for the kernel too: staging renames initrd first, rollback
+		# restores uImage first, so "initrd is previous" implies "kernel is".
+		if [ -n "$rec" ] && [ "$(initrd_uuid "$mp/initrd.buffalo" || true)" = "$rec" ]; then
 			log "$mp already boots the previous root $rec"
 			continue
 		fi
@@ -355,13 +404,24 @@ do_rollback() {
 	[ -n "$old" ] || die "no previous root recorded"
 	uuid_on_disk "$old" || die "previous root $old is not on either disk; rollback refused"
 	for mp in $RESTORE; do
-		rm -f "$mp/initrd.buffalo.new" "$mp/uImage.buffalo.new"
-		put "$mp/initrd.buffalo.prev" "$mp/initrd.buffalo" || die "$mp: restore failed"
 		put "$mp/uImage.buffalo.prev" "$mp/uImage.buffalo" || die "$mp: restore failed"
+		put "$mp/initrd.buffalo.prev" "$mp/initrd.buffalo" || die "$mp: restore failed"
 		log "restored previous boot files on $mp"
 	done
+	# Orphans of an interrupted copy or swap (initrd.buffalo.new, uImage.buffalo.new,
+	# *.prev.new) on every boot partition, restored or not.
+	for mp in $BOOT_MPS; do
+		rm -f "$mp"/*.new
+	done
+	sync
+	ksha=
+	for mp in $BOOT_MPS; do
+		k=$(sha_of "$mp/uImage.buffalo")
+		[ -z "$ksha" ] || [ "$k" = "$ksha" ] || die "boot partitions hold different kernels after rollback; do not reboot without checking"
+		ksha=$k
+	done
 	gen=$(state_get GEN); gen=${gen:-0}
-	state_put rolledback "$(state_get NEW_UUID)" "$old" "$(state_get NEW_PART)" "$gen"
+	state_put rolledback "$(state_get NEW_UUID)" "$old" "$(state_get NEW_PART)" "$gen" "$ksha"
 	log "reboot to load the previous kernel and initrd (root $old)"
 }
 
